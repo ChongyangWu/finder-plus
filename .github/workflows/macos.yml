@@ -2,36 +2,74 @@ name: macOS build
 on:
   push:
     branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
   workflow_dispatch:
+
 permissions:
   contents: read
+
 concurrency:
   group: finderplus-${{ github.ref }}
   cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - run: swift --version
-      - run: swift test
-      - run: bash scripts/package.sh
-      - uses: actions/upload-artifact@v7
+
+      - name: Read and validate version
+        id: version
+        shell: bash
+        run: |
+          version="$(cat VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Version tag $GITHUB_REF_NAME must match v$version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Swift toolchain
+        run: swift --version
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build and package all architectures
+        run: bash scripts/package.sh
+
+      - name: Upload Apple Silicon DMG
+        uses: actions/upload-artifact@v7
         with:
-          name: FinderPlus-universal-dmg
+          name: FinderPlus-${{ steps.version.outputs.version }}-arm64
           path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
-            dist/build-*.txt
+            dist/FinderPlus-${{ steps.version.outputs.version }}-arm64.dmg
+            dist/FinderPlus-${{ steps.version.outputs.version }}-arm64.dmg.sha256
           if-no-files-found: error
-      - name: Capture actual demo interface
-        continue-on-error: true
-        run: bash scripts/capture-demo.sh
-      - uses: actions/upload-artifact@v7
-        if: always()
+
+      - name: Upload Intel DMG
+        uses: actions/upload-artifact@v7
         with:
-          name: FinderPlus-demo-screenshots
-          path: dist/screenshots/
-          if-no-files-found: ignore
+          name: FinderPlus-${{ steps.version.outputs.version }}-x86_64
+          path: |
+            dist/FinderPlus-${{ steps.version.outputs.version }}-x86_64.dmg
+            dist/FinderPlus-${{ steps.version.outputs.version }}-x86_64.dmg.sha256
+          if-no-files-found: error
+
+      - name: Upload Universal DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: FinderPlus-${{ steps.version.outputs.version }}-universal
+          path: |
+            dist/FinderPlus-${{ steps.version.outputs.version }}-universal.dmg
+            dist/FinderPlus-${{ steps.version.outputs.version }}-universal.dmg.sha256
+          if-no-files-found: error

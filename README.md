@@ -31,9 +31,17 @@
 
 运行预编译安装包要求 **macOS 12.0（Monterey）或更新版本**，支持 Apple Silicon 与 Intel Mac，无需安装 Xcode。
 
-1. 打开 [最新成功构建](https://github.com/ChongyangWu/finder-plus/actions/runs/52939732036)，在 Artifacts 下载 `FinderPlus-universal-dmg`。
-2. 解压 ZIP，打开 `FinderPlus-0.1.0-universal.dmg`。
+1. 打开 [GitHub Actions](https://github.com/ChongyangWu/finder-plus/actions)，选择成功的构建，在 Artifacts 中下载对应版本。旧版 [0.1.0 通用包（已验证）](https://github.com/ChongyangWu/finder-plus/actions/runs/52939732036) 保留可用。
+2. 解压 ZIP，打开其中的 FinderPlus DMG。
 3. 将 FinderPlus.app 拖到 Applications。
+
+| 安装包（以 0.1.0 为例） | 适用设备 |
+| --- | --- |
+| `FinderPlus-0.1.0-arm64.dmg` | Apple Silicon Mac（M 系列） |
+| `FinderPlus-0.1.0-x86_64.dmg` | Intel Mac |
+| `FinderPlus-0.1.0-universal.dmg` | Apple Silicon 和 Intel；不确定芯片时选择此项 |
+
+三个版本均以 macOS 12.0 为最低运行目标。每个安装包附带 SHA-256 校验文件。
 
 此版本采用开发用 ad hoc 签名，尚未经过 Apple 公证。请勿为运行软件关闭系统全局安全设置。
 
@@ -55,7 +63,9 @@ bash scripts/package.sh
 open dist/FinderPlus-0.1.0-universal.dmg
 ```
 
-[GitHub Actions](https://github.com/ChongyangWu/finder-plus/actions) 自动编译、运行单元测试、校验二进制最低系统版本并生成通用 DMG。
+[GitHub Actions](https://github.com/ChongyangWu/finder-plus/actions) 自动编译、运行单元测试、校验各架构最低系统版本，分别生成三种 DMG。CI 只上传安装镜像及校验文件，不再重复生成界面截图。
+
+版本管理使用根目录 `VERSION`（格式为 `主版本.次版本.修订版本`）。修改该文件后提交即可构建新版本。正式版本可以推送与 VERSION 一致的标签（例如 `v0.2.0`），流水线会校验标签与版本号一致，并以实际版本号命名安装包和制品。不同版本不会使用同一个文件名。
 
 ## 操作习惯
 
@@ -83,3 +93,4 @@ open dist/FinderPlus-0.1.0-universal.dmg
 当前为持续开发中的版本。构建目标为 macOS 12.0，CI 同时检查 arm64 与 x86_64 Mach-O 的最低系统版本；仍需要在真实 Monterey 与较新 macOS 上验收界面、键盘焦点、Quick Look 和大目录性能。
 
 更多质量与兼容性说明见 [开发与验收](docs/quality.md)。
+

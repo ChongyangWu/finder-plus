@@ -19,7 +19,7 @@
 
 ## 测试
 
-执行 `swift test`：文件目录与隐藏文件、导航历史、命名冲突、不覆盖、批量预检、父子目录冲突、自然排序。执行 `bash scripts/package.sh`：通用 DMG、最低系统版本、ad hoc 签名和镜像校验。
+执行 `swift test`：文件目录与隐藏文件、导航历史、命名冲突、不覆盖、批量预检、父子目录冲突、自然排序。执行 `bash scripts/package.sh`：分别生成 Apple Silicon、Intel 和通用三个版本化 DMG，校验架构、最低系统版本、ad hoc 签名、镜像及 SHA-256。
 
 在实际 Mac 上进行验收：
 
