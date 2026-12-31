@@ -1,0 +1,59 @@
+import XCTest
+@testable import FinderCore
+import Foundation
+
+final class FileSystemTests: XCTestCase {
+    func fixture() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        return dir
+    }
+
+    func testDirectoryAndHiddenItems() throws {
+        let dir = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("hello".utf8).write(to: dir.appendingPathComponent("report.txt"))
+        try Data("secret".utf8).write(to: dir.appendingPathComponent(".hidden"))
+        try FileSystem.createFolder(in: dir, name: "Documents")
+        let normal = try FileSystem.directory(dir)
+        XCTAssertEqual(Set(normal.map(\.name)), ["report.txt", "Documents"])
+        XCTAssertEqual(normal.first(where: { $0.name == "report.txt" })?.size, 5)
+        XCTAssertEqual(normal.first(where: { $0.name == "Documents" })?.isDirectory, true)
+        XCTAssertEqual(try FileSystem.directory(dir, showHidden: true).count, 3)
+    }
+
+    func testHistoryAndForwardReset() {
+        let a = URL(fileURLWithPath: "/a"), b = URL(fileURLWithPath: "/b"), c = URL(fileURLWithPath: "/c")
+        var history = NavigationHistory(a); history.visit(b)
+        XCTAssertEqual(history.current.path, b.path)
+        history.back(); XCTAssertEqual(history.current.path, a.path)
+        history.forward(); XCTAssertEqual(history.current.path, b.path)
+        history.back(); history.visit(c); XCTAssertFalse(history.canGoForward)
+    }
+
+    func testRenameAndTransferNeverOverwrite() throws {
+        let dir = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("a.txt"), other = dir.appendingPathComponent("existing.txt")
+        try Data("one".utf8).write(to: source)
+        try Data("two".utf8).write(to: other)
+        XCTAssertThrowsError(try FileSystem.rename(source, to: "existing.txt"))
+        XCTAssertEqual(try String(contentsOf: other), "two")
+        XCTAssertThrowsError(try FileSystem.transfer(source, to: dir, move: false))
+        let folder = try FileSystem.createFolder(in: dir, name: "Destination")
+        let copied = try FileSystem.transfer(source, to: folder, move: false)
+        XCTAssertEqual(try String(contentsOf: copied), "one")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertThrowsError(try FileSystem.transfer(source, to: folder, move: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testNamesPathsAndDescendants() throws {
+        let dir = try fixture(); defer { try? FileManager.default.removeItem(at: dir) }
+        let sub = try FileSystem.createFolder(in: dir, name: "sub")
+        XCTAssertThrowsError(try FileSystem.transfer(dir, to: sub, move: true))
+        XCTAssertThrowsError(try FileSystem.createFolder(in: dir, name: "../bad"))
+        XCTAssertThrowsError(try FileSystem.createFolder(in: dir, name: " "))
+        XCTAssertEqual(FileSystem.location("sub", relativeTo: dir).path, sub.path)
+        XCTAssertEqual(FileSystem.ancestors(of: sub).first?.path, "/")
+        XCTAssertEqual(FileSystem.ancestors(of: sub).last?.path, sub.path)
+    }
+}
