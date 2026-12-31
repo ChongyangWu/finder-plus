@@ -9,7 +9,7 @@ arm="$(swift build -c release --arch arm64 --show-bin-path)/MacFinder"
 swift build -c release --arch x86_64
 intel="$(swift build -c release --arch x86_64 --show-bin-path)/MacFinder"
 app="dist/MacFinder.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create "$arm" "$intel" -output "$app/Contents/MacOS/MacFinder"
 lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/MacFinder"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -20,6 +20,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Mac Finder</string>
 <key>CFBundleDisplayName</key><string>Mac Finder</string>
 <key>CFBundleExecutable</key><string>MacFinder</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
@@ -28,6 +29,15 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
+iconset="$(mktemp -d)/AppIcon.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" resources/AppIcon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  double=$((size * 2))
+  sips -z "$double" "$double" resources/AppIcon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+rm -rf "$(dirname "$iconset")"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 

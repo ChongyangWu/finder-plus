@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2=".22" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#258cf6"/>
+      <stop offset="1" stop-color="#0755d9"/>
+    </linearGradient>
+    <linearGradient id="back" x1="0" y1="0" x2=".2" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#a3d5fa"/><stop offset="1" stop-color="#67a9f0"/>
+    </linearGradient>
+    <linearGradient id="middle" x1="0" y1="0" x2=".18" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#d4edfe"/><stop offset="1" stop-color="#94c9fc"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2=".2" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d0e6fb"/>
+    </linearGradient>
+    <path id="folder" d="M0 55C0 24 25 0 55 0H157C184 0 196 13 213 31L242 59C250 67 259 70 276 70H484C516 70 541 96 541 129V343C541 375 515 401 483 401H58C26 401 0 375 0 343Z"/>
+  </defs>
+  <rect x="76" y="76" width="872" height="872" rx="214" fill="url(#blue)"/>
+  <use href="#folder" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#folder" transform="translate(330 256) scale(.85)" fill="url(#back)"/>
+  <use href="#folder" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#folder" transform="translate(263 321) scale(.9)" fill="url(#middle)"/>
+  <use href="#folder" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#folder" transform="translate(195 388)" fill="url(#front)"/>
+</svg>

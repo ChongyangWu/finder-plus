@@ -1,5 +1,7 @@
 # Mac Finder
 
+<img src="resources/AppIcon.png" width="112" alt="Mac Finder">
+
 一个独立的 macOS 原生文件管理器。以系统访达的操作习惯为基础，补充更高效的文件浏览和整理功能。项目使用 SwiftUI、AppKit 与 Foundation，不依赖 Electron 或 WebView。
 
 ## 第一阶段（0.1.0）
