@@ -60,18 +60,6 @@ struct BrowserView: View {
         }
     }
 
-    private var home: URL { FileManager.default.homeDirectoryForCurrentUser }
-    private var locations: [(String, String, URL)] {
-        [
-            ("个人文件夹", "house", home),
-            ("桌面", "desktopcomputer", home.appendingPathComponent("Desktop", isDirectory: true)),
-            ("文稿", "doc", home.appendingPathComponent("Documents", isDirectory: true)),
-            ("下载", "arrow.down.circle", home.appendingPathComponent("Downloads", isDirectory: true)),
-            ("图片", "photo", home.appendingPathComponent("Pictures", isDirectory: true)),
-            ("应用程序", "app", URL(fileURLWithPath: "/Applications", isDirectory: true))
-        ]
-    }
-
     var body: some View {
         HSplitView {
             if sidebarVisible {
@@ -180,37 +168,8 @@ struct BrowserView: View {
     }
 
     private var sidebar: some View {
-        favoritesList
+        SidebarView(model: model)
             .background(.bar)
-    }
-
-    private var favoritesList: some View {
-        List(selection: Binding<URL?>(
-            get: { model.location }, set: { if let url = $0 { model.openDirectory(url) } }
-        )) {
-            Section("个人收藏") {
-                ForEach(locations, id: \.2) { item in
-                    Label(item.0, systemImage: item.1).tag(item.2.standardizedFileURL)
-                }
-                ForEach(model.favorites, id: \.self) { url in
-                    Label(url.lastPathComponent, systemImage: "folder")
-                        .tag(url)
-                        .contextMenu {
-                            Button("从收藏移除") { model.unpin(url) }
-                        }
-                }
-            }
-            Section("位置") {
-                Label("Macintosh HD", systemImage: "internaldrive")
-                    .tag(URL(fileURLWithPath: "/", isDirectory: true))
-                Label("用户", systemImage: "person.2")
-                    .tag(URL(fileURLWithPath: "/Users", isDirectory: true))
-                Label("宗卷", systemImage: "externaldrive")
-                    .tag(URL(fileURLWithPath: "/Volumes", isDirectory: true))
-            }
-
-        }
-        .listStyle(.sidebar)
     }
 
 }

@@ -16,15 +16,15 @@
 
 ![FinderPlus 深色模式图标](docs/screenshots/finderplus-dark.png)
 
-## 功能（0.1.2）
+## 功能（0.1.3）
 
-- 主文件列表内直接展开或收起文件夹，子文件夹和普通文件按层级缩进显示；无需离开当前目录。左侧保留收藏和常用位置。
+- 主文件列表内直接展开或收起文件夹，子文件夹和普通文件按层级缩进显示；无需离开当前目录。左侧保留收藏、常用位置、最近访问与磁盘。
 - 单窗格和双窗格切换，各自独立标签页、路径、历史与选中状态；支持直接复制或移动到另一窗格。
 - 大文件夹后台排序、搜索过滤及 URL 索引；系统类型图标缓存，减少滚动与多选时的重复工作。
 
 - 原生窗口、侧边栏和系统工具栏，自动跟随 macOS 浅色 / 深色与强调色。
 - 多标签页，各自保留目录历史、搜索和选择；前进、后退、上级目录。
-- 收藏夹、常用位置；可点击路径栏和输入路径（支持 `~`）。
+- 自定义收藏（添加、移除、调整顺序，与各窗格共享），常用目录、最近访问（可清除）、个人废纸篓、已挂载宗卷；iCloud Drive 仅在本机目录存在时显示。可点击路径栏与输入路径（支持 `~`）。
 - 原生树形列表、多选、列排序和图标网格；当前文件夹搜索和隐藏文件切换。
 - 使用系统文件图标、Quick Look 预览、在访达中显示、复制文件路径。
 - 新建文件夹、重命名、通过系统剪贴板复制或移动文件、移到废纸篓。
@@ -39,11 +39,11 @@
 2. 解压 ZIP，打开其中的 FinderPlus DMG。
 3. 将 FinderPlus.app 拖到 Applications。
 
-| 安装包（以 0.1.2 为例） | 适用设备 |
+| 安装包（以 0.1.3 为例） | 适用设备 |
 | --- | --- |
-| `FinderPlus-0.1.2-arm64.dmg` | Apple Silicon Mac（M 系列） |
-| `FinderPlus-0.1.2-x86_64.dmg` | Intel Mac |
-| `FinderPlus-0.1.2-universal.dmg` | Apple Silicon 和 Intel；不确定芯片时选择此项 |
+| `FinderPlus-0.1.3-arm64.dmg` | Apple Silicon Mac（M 系列） |
+| `FinderPlus-0.1.3-x86_64.dmg` | Intel Mac |
+| `FinderPlus-0.1.3-universal.dmg` | Apple Silicon 和 Intel；不确定芯片时选择此项 |
 
 三个版本均以 macOS 12.0 为最低运行目标。每个安装包附带 SHA-256 校验文件。
 
@@ -64,7 +64,7 @@ swift run FinderPlus
 ```bash
 swift test
 bash scripts/package.sh
-open dist/FinderPlus-0.1.2-universal.dmg
+open dist/FinderPlus-0.1.3-universal.dmg
 ```
 
 [GitHub Actions](https://github.com/ChongyangWu/finder-plus/actions) 自动编译、运行单元测试、校验各架构最低系统版本，分别生成三种 DMG。CI 只上传安装镜像及校验文件，不再重复生成界面截图。

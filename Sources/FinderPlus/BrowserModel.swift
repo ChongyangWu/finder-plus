@@ -85,7 +85,6 @@ final class BrowserModel: ObservableObject {
     @Published var trashTargets: [URL] = []
     @Published var confirmTrash = false
     @Published var inspector = false
-    @Published var favorites: [URL] = (UserDefaults.standard.stringArray(forKey: "favorites") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
     private var generation = UUID()
     private var loadTask: Task<Void, Never>?
     private var displayTask: Task<Void, Never>?
@@ -251,6 +250,7 @@ final class BrowserModel: ObservableObject {
             loading = false
             switch result {
             case .success(let found):
+                SidebarStore.shared.recordVisit(folder)
                 entries = found
                 reloadExpandedFolders()
                 if tree.branches.isEmpty { selection.formIntersection(Set(found.map(\.id))) }
@@ -317,6 +317,7 @@ final class BrowserModel: ObservableObject {
             case .success(let found):
                 resetTree()
                 tabs[activeIndex].history = history
+                SidebarStore.shared.recordVisit(directory)
                 tabs[activeIndex].search = ""
                 selection = []
                 selectionAnchor = nil
@@ -451,16 +452,9 @@ final class BrowserModel: ObservableObject {
         }
     }
     func pin(_ folder: URL) {
-        if !favorites.contains(where: { $0.path == folder.path }) {
-            favorites.append(folder)
-            saveFavorites()
-        }
+        SidebarStore.shared.pin(folder)
     }
-    func unpin(_ folder: URL) {
-        favorites.removeAll { $0.path == folder.path }
-        saveFavorites()
-    }
-    private func saveFavorites() { UserDefaults.standard.set(favorites.map(\.path), forKey: "favorites") }
+
     func transfer(_ urls: Set<URL>, to directory: URL, move: Bool, completion: @escaping () -> Void) {
         let ordered = urls.sorted { $0.path < $1.path }
         operate(completion: completion) { try FileSystem.transferBatch(ordered, to: directory, move: move) }
