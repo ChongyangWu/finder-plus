@@ -7,7 +7,7 @@ import QuickLook
 @MainActor
 struct BrowserView: View {
     @StateObject private var model = BrowserModel()
-    @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @State private var sidebarVisible = true
     @State private var folderTree = false
 
     private var home: URL { FileManager.default.homeDirectoryForCurrentUser }
@@ -23,30 +23,17 @@ struct BrowserView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 168, ideal: 210, max: 320)
-        } detail: {
-            VStack(spacing: 0) {
-                tabBar
-                Divider()
-                HStack(spacing: 0) {
-                    content
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if model.inspector {
-                        Divider()
-                        inspector
-                            .frame(width: 240)
-                    }
-                }
-                Divider()
-                statusBar
+        HSplitView {
+            if sidebarVisible {
+                sidebar.frame(minWidth: 168, idealWidth: 210, maxWidth: 320)
             }
-            .navigationTitle(model.tabs[model.activeIndex].title)
+            browserDetail.frame(minWidth: 440, maxWidth: .infinity)
         }
-        .navigationSplitViewStyle(.balanced)
+        .navigationTitle(model.tabs[model.activeIndex].title)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
+                Button { sidebarVisible.toggle() } label: { Label("显示侧边栏", systemImage: "sidebar.left") }
+                    .help("显示或隐藏侧边栏")
                 Button { model.goBack() } label: { Label("后退", systemImage: "chevron.left") }
                     .disabled(!model.canGoBack)
                     .help("后退 (⌘[)")
@@ -69,6 +56,11 @@ struct BrowserView: View {
                     Button("前往文件夹…") { model.askGoTo() }
                     Button("添加到收藏") { model.pin(model.location) }
                     Divider()
+                    Picker("排序方式", selection: $model.sortField) {
+                        ForEach(FileSortField.allCases) { field in Text(field.title).tag(field) }
+                    }
+                    Toggle("升序", isOn: $model.sortAscending)
+                    Divider()
                     Toggle("显示隐藏文件", isOn: $model.showHidden)
                     Button("刷新") { model.reload() }
                 } label: {
@@ -80,8 +72,13 @@ struct BrowserView: View {
         .searchable(text: Binding(get: { model.query }, set: { model.setSearch($0) }), placement: .toolbar, prompt: "搜索此文件夹")
         .focusedSceneValue(\.browserModel, model)
         .quickLookPreview($model.quickLook)
-        .onAppear { model.reload() }
-        .onChange(of: model.showHidden) { _, _ in model.reload() }
+        .onAppear {
+            model.reload()
+            #if DEBUG
+            DemoCapture.schedule(model: model)
+            #endif
+        }
+        .onChange(of: model.showHidden) { _ in model.reload() }
         .sheet(item: $model.prompt) { prompt in
             NameSheet(prompt: prompt, path: model.location.path) { value in
                 model.submit(prompt, value: value)
@@ -99,6 +96,22 @@ struct BrowserView: View {
             Button("移到废纸篓", role: .destructive) { model.trash() }
             Button("取消", role: .cancel) { model.trashTargets = [] }
         } message: { Text("可以在系统废纸篓中恢复这些项目。") }
+    }
+
+    private var browserDetail: some View {
+        VStack(spacing: 0) {
+            tabBar
+            Divider()
+            HStack(spacing: 0) {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.inspector {
+                    Divider()
+                    inspector.frame(width: 240)
+                }
+            }
+            Divider()
+            statusBar
+        }
     }
 
     private var sidebar: some View {
@@ -186,45 +199,10 @@ struct BrowserView: View {
         if model.loading && model.entries.isEmpty {
             ProgressView("正在读取…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.layout == .list {
-            Table(model.displayed, selection: $model.selection, sortOrder: $model.sortOrder) {
-                TableColumn("名称", value: \.name) { entry in
-                    HStack(spacing: 8) {
-                        FileIcon(url: entry.url, size: 22)
-                        Text(entry.name).lineLimit(1)
-                    }
-                    .help(entry.name)
+            NativeFileTable(model: model)
+                .overlay(alignment: .center) {
+                    if model.displayed.isEmpty { emptyMessage.allowsHitTesting(false) }
                 }
-                .width(min: 180, ideal: 300)
-                TableColumn("修改日期", value: \.modified) { entry in
-                    Text(entry.modified == .distantPast ? "—" : entry.modified.formatted(date: .abbreviated, time: .shortened))
-                        .foregroundStyle(.secondary)
-                }
-                .width(min: 125, ideal: 170)
-                TableColumn("种类", value: \.kind) { entry in
-                    Text(entry.kind).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .width(min: 75, ideal: 125)
-                TableColumn("大小", value: \.size) { entry in
-                    Text(entry.displaySize).monospacedDigit().foregroundStyle(.secondary)
-                }
-                .width(min: 70, ideal: 85)
-            }
-            .contextMenu(forSelectionType: URL.self) { ids in
-                actionMenu(ids)
-            } primaryAction: { ids in
-                model.open(ids)
-            }
-            .onKeyPress(.return) {
-                guard model.visibleSelection.count == 1 else { return .ignored }
-                model.askRename(); return .handled
-            }
-            .onKeyPress(.space) {
-                guard model.visibleSelection.count == 1 else { return .ignored }
-                model.previewSelection(); return .handled
-            }
-            .overlay(alignment: .center) {
-                if model.displayed.isEmpty { emptyMessage.allowsHitTesting(false) }
-            }
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: 10)], spacing: 18) {
@@ -277,6 +255,7 @@ struct BrowserView: View {
             if ids.count == 1, let url = ids.first {
                 Button("快速查看") { model.quickLook = url }
                 Button("重新命名") { model.prompt = .rename(url) }
+                    .disabled(model.busy || model.loading)
                 if model.entries.first(where: { $0.id == url })?.isDirectory == true {
                     Button("在新标签页中打开") { model.newTab(url) }
                     Button("添加到收藏") { model.pin(url) }
@@ -298,9 +277,9 @@ struct BrowserView: View {
                 if let entry = model.selectedEntries.first, model.selectedEntries.count == 1 {
                     FileIcon(url: entry.url, size: 90).frame(maxWidth: .infinity)
                     Text(entry.name).font(.headline).textSelection(.enabled)
-                    LabeledContent("种类", value: entry.kind)
-                    LabeledContent("大小", value: entry.displaySize)
-                    LabeledContent("修改日期", value: entry.modified == .distantPast ? "—" : entry.modified.formatted())
+                    infoRow("种类", entry.kind)
+                    infoRow("大小", entry.displaySize)
+                    infoRow("修改日期", entry.modified == .distantPast ? "—" : entry.modified.formatted())
                     Divider()
                     Text("位置").foregroundStyle(.secondary)
                     Text(entry.url.deletingLastPathComponent().path).font(.caption).textSelection(.enabled)
@@ -314,6 +293,14 @@ struct BrowserView: View {
             .padding(18)
         }
         .background(.bar)
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(value).multilineTextAlignment(.trailing)
+        }
     }
 
     private var statusBar: some View {

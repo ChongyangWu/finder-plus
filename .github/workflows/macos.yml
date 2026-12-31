@@ -6,10 +6,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: finderplus-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
@@ -21,4 +24,14 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.dmg.sha256
+            dist/build-*.txt
           if-no-files-found: error
+      - name: Capture actual demo interface
+        continue-on-error: true
+        run: bash scripts/capture-demo.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FinderPlus-demo-screenshots
+          path: dist/screenshots/
+          if-no-files-found: ignore

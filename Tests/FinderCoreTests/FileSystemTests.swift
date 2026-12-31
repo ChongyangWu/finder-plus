@@ -56,4 +56,46 @@ final class FileSystemTests: XCTestCase {
         XCTAssertEqual(FileSystem.ancestors(of: sub).first?.path, "/")
         XCTAssertEqual(FileSystem.ancestors(of: sub).last?.path, sub.path)
     }
+
+    func testBatchPreflightPreventsPartialMoveFromDuplicateDestination() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try FileSystem.createFolder(in: root, name: "First")
+        let second = try FileSystem.createFolder(in: root, name: "Second")
+        let target = try FileSystem.createFolder(in: root, name: "Target")
+        let a = first.appendingPathComponent("same.txt")
+        let b = second.appendingPathComponent("same.txt")
+        try Data("first".utf8).write(to: a)
+        try Data("second".utf8).write(to: b)
+        XCTAssertThrowsError(try FileSystem.transferBatch([a, b], to: target, move: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: b.path))
+        XCTAssertTrue(try FileSystem.directory(target).isEmpty)
+    }
+
+    func testSortingPreservesFoldersAndNaturalNames() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileSystem.createFolder(in: root, name: "Z-folder")
+        try Data("x".utf8).write(to: root.appendingPathComponent("file2.txt"))
+        try Data("y".utf8).write(to: root.appendingPathComponent("file10.txt"))
+        let rows = try FileSystem.directory(root)
+        XCTAssertEqual(FileEntry.sorted(rows, by: .name, ascending: true).map(\.name),
+                       ["Z-folder", "file2.txt", "file10.txt"])
+        XCTAssertEqual(FileEntry.sorted(rows, by: .name, ascending: false).map(\.name),
+                       ["Z-folder", "file10.txt", "file2.txt"])
+    }
+
+    func testBatchRejectsParentAndChildSourcesBeforeMoving() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try FileSystem.createFolder(in: root, name: "Source")
+        let child = folder.appendingPathComponent("child.txt")
+        let target = try FileSystem.createFolder(in: root, name: "Destination")
+        try Data("child".utf8).write(to: child)
+        XCTAssertThrowsError(try FileSystem.transferBatch([folder, child], to: target, move: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: child.path))
+        XCTAssertTrue(try FileSystem.directory(target).isEmpty)
+    }
+
 }

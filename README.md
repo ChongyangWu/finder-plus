@@ -17,7 +17,7 @@
 
 ## 在 Mac 上运行
 
-要求 macOS 14（Sonoma）及以上，Xcode 15 / Swift 5.9 或更新版本。
+要求 macOS 12（Monterey）及以上，Xcode 15 / Swift 5.9 或更新版本。
 
 ```bash
 git clone https://github.com/ChongyangWu/finder-plus.git
@@ -58,4 +58,6 @@ open dist/FinderPlus-0.1.0-universal.dmg
 - `FinderCore`：目录元数据、路径、安全文件操作、导航历史及单元测试。
 - `FinderPlus`：原生 App 生命周期、浏览界面、窗口状态与系统集成。
 
-当前是可迭代的第一版源代码，尚须在实际 Mac 上验收键盘焦点、Quick Look、系统隐私权限与大目录性能，不宣称全面替代访达。
+当前为持续开发中的版本。构建目标为 macOS 12.0，CI 同时检查 arm64 与 x86_64 Mach-O 的最低系统版本；仍需要在真实 Monterey 与较新 macOS 上验收界面、键盘焦点、Quick Look 和大目录性能。
+
+更多质量与兼容性说明见 [开发与验收](docs/quality.md)。

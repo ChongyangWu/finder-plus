@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "FinderPlus",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v12)],
     products: [.executable(name: "FinderPlus", targets: ["FinderPlus"])],
     targets: [
         .target(name: "FinderCore"),

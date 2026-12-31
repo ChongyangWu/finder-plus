@@ -7,9 +7,8 @@ struct FinderPlusApp: App {
     var body: some Scene {
         WindowGroup("FinderPlus") {
             BrowserView()
-                .frame(minWidth: 760, minHeight: 480)
+                .frame(minWidth: 760, idealWidth: 1080, minHeight: 480, idealHeight: 680)
         }
-        .defaultSize(width: 1080, height: 680)
         .windowStyle(.automatic)
         .windowToolbarStyle(.unified)
         .commands { BrowserCommands() }
@@ -43,10 +42,9 @@ struct BrowserCommands: Commands {
                 .disabled(model == nil)
             Button("打开") { model?.openSelection() }
                 .keyboardShortcut(.downArrow, modifiers: .command)
-                .disabled(model?.selection.isEmpty ?? true)
+                .disabled(model?.visibleSelection.isEmpty ?? true)
             Button("快速查看") { model?.previewSelection() }
-                .keyboardShortcut(.space, modifiers: .command)
-                .disabled(model?.selection.count != 1)
+                .disabled(model?.visibleSelection.count != 1)
         }
         CommandMenu("前往") {
             Button("后退") { model?.goBack() }.keyboardShortcut("[", modifiers: .command)
@@ -77,9 +75,9 @@ struct BrowserCommands: Commands {
                 .disabled(model == nil)
             Divider()
             Button("重新命名") { model?.askRename() }
-                .disabled(model?.selection.count != 1)
+                .disabled(model?.visibleSelection.count != 1)
             Button("移到废纸篓…") { model?.askTrash() }.keyboardShortcut(.delete, modifiers: .command)
-                .disabled(model?.selection.isEmpty ?? true)
+                .disabled(model?.visibleSelection.isEmpty ?? true)
         }
         CommandGroup(after: .toolbar) {
             Button("显示或隐藏隐藏项目") { model?.toggleHidden() }
@@ -93,6 +91,6 @@ struct BrowserCommands: Commands {
 #else
 import Foundation
 @main struct FinderPlusCLI {
-    static func main() { print("FinderPlus requires macOS 14 or later.") }
+    static func main() { print("FinderPlus requires macOS 12 or later.") }
 }
 #endif

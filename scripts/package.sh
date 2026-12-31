@@ -12,6 +12,11 @@ app="dist/FinderPlus.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create "$arm" "$intel" -output "$app/Contents/MacOS/FinderPlus"
 lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/FinderPlus"
+for arch in arm64 x86_64; do
+  echo "Verify deployment target: $arch"
+  xcrun vtool -arch "$arch" -show-build "$app/Contents/MacOS/FinderPlus" | tee "dist/build-$arch.txt"
+  grep -Eq 'minos[[:space:]]+12\.0(\.0)?([[:space:]]|$)' "dist/build-$arch.txt"
+done
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
