@@ -1,9 +1,13 @@
 import Foundation
+#if canImport(UniformTypeIdentifiers)
+import UniformTypeIdentifiers
+#endif
 
 public struct FileEntry: Identifiable, Hashable, Sendable {
     public let url: URL
     public let name: String
     public let isDirectory: Bool
+    public let isSymbolicLink: Bool
     public let isHidden: Bool
     public let size: Int64
     public let modified: Date
@@ -44,28 +48,48 @@ public enum FileSystem {
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey,
+            .isSymbolicLinkKey,
             .isPackageKey,
             .isHiddenKey,
             .fileSizeKey,
-            .contentModificationDateKey,
-            .localizedTypeDescriptionKey
+            .contentModificationDateKey
         ]
         let children = try fm.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: Array(keys),
             options: showHidden ? [] : [.skipsHiddenFiles]
         )
+        var kinds: [String: String] = [:]
         return children.map { file in
             let values = try? file.resourceValues(forKeys: keys)
             let folder = values?.isDirectory == true && values?.isPackage != true
+            let symlink = values?.isSymbolicLink == true
+            let fileExtension = file.pathExtension.lowercased()
+            let kind: String
+            if symlink {
+                kind = "替身 / 符号链接"
+            } else if folder {
+                kind = "文件夹"
+            } else if let cached = kinds[fileExtension] {
+                kind = cached
+            } else {
+                #if canImport(UniformTypeIdentifiers)
+                kind = UTType(filenameExtension: fileExtension)?.localizedDescription
+                    ?? (fileExtension.isEmpty ? "文件" : fileExtension.uppercased())
+                #else
+                kind = fileExtension.isEmpty ? "文件" : fileExtension.uppercased()
+                #endif
+                kinds[fileExtension] = kind
+            }
             return FileEntry(
                 url: file.standardizedFileURL,
                 name: file.lastPathComponent,
                 isDirectory: folder,
+                isSymbolicLink: symlink,
                 isHidden: values?.isHidden == true || file.lastPathComponent.hasPrefix("."),
                 size: Int64(values?.fileSize ?? 0),
                 modified: values?.contentModificationDate ?? .distantPast,
-                kind: values?.localizedTypeDescription ?? (folder ? "文件夹" : file.pathExtension.uppercased())
+                kind: kind
             )
         }
     }
@@ -195,3 +219,4 @@ public enum FileSystem {
         return Array(result.reversed())
     }
 }
+

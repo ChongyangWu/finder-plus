@@ -8,9 +8,10 @@ import FinderCore
 @MainActor
 struct NativeFileTable: NSViewRepresentable {
     @ObservedObject var model: BrowserModel
+    var onActivate: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+        Coordinator(model: model, onActivate: onActivate)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -23,6 +24,7 @@ struct NativeFileTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.delegate = context.coordinator
         table.dataSource = context.coordinator
+        table.activationAction = onActivate
         table.target = context.coordinator
         table.doubleAction = #selector(Coordinator.openClickedRow(_:))
 
@@ -51,19 +53,24 @@ struct NativeFileTable: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.onActivate = onActivate
+        if let table = scrollView.documentView as? FileTableView { table.activationAction = onActivate }
         context.coordinator.update()
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         let model: BrowserModel
+        var onActivate: () -> Void
         weak var table: NSTableView?
         private var rows: [FileEntry] = []
+        private var revision: UUID?
         private var isUpdating = false
         private var menuTargets: Set<URL> = []
 
-        init(model: BrowserModel) {
+        init(model: BrowserModel, onActivate: @escaping () -> Void) {
             self.model = model
+            self.onActivate = onActivate
         }
 
         func update() {
@@ -71,9 +78,10 @@ struct NativeFileTable: NSViewRepresentable {
             isUpdating = true
             defer { isUpdating = false }
 
-            let newRows = model.displayed
-            if rows != newRows {
-                rows = newRows
+            let snapshot = model.displaySnapshot
+            if revision != snapshot.revision {
+                rows = snapshot.rows
+                revision = snapshot.revision
                 table.reloadData()
             }
 
@@ -83,7 +91,7 @@ struct NativeFileTable: NSViewRepresentable {
                 table.sortDescriptors = [descriptor]
             }
 
-            let indexes = IndexSet(rows.indices.filter { model.selection.contains(rows[$0].id) })
+            let indexes = IndexSet(model.selection.compactMap { snapshot.indexes[$0] })
             if table.selectedRowIndexes != indexes {
                 table.selectRowIndexes(indexes, byExtendingSelection: false)
             }
@@ -113,6 +121,7 @@ struct NativeFileTable: NSViewRepresentable {
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !isUpdating, let table else { return }
+            onActivate()
             model.selection = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
         }
 
@@ -187,8 +196,19 @@ struct NativeFileTable: NSViewRepresentable {
 }
 
 private final class FileTableView: NSTableView {
+    var activationAction: (() -> Void)?
     var previewAction: (() -> Void)?
     var renameAction: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        activationAction?()
+        super.mouseDown(with: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        activationAction?()
+        super.rightMouseDown(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -245,7 +265,7 @@ private final class FileTableCell: NSTableCellView {
         switch field {
         case .name:
             label.stringValue = entry.name
-            if showsIcon { icon.image = NSWorkspace.shared.icon(forFile: entry.url.path) }
+            if showsIcon { icon.image = FileIconCache.icon(for: entry.url, isDirectory: entry.isDirectory) }
         case .modified:
             label.stringValue = entry.modified == .distantPast ? "—" : entry.modified.formatted(date: .abbreviated, time: .shortened)
         case .kind: label.stringValue = entry.kind

@@ -41,21 +41,34 @@ enum NamePrompt: Identifiable {
 final class BrowserModel: ObservableObject {
     @Published private(set) var tabs: [BrowserTab]
     @Published private(set) var activeID: UUID
-    @Published var entries: [FileEntry] = []
+    @Published private(set) var entries: [FileEntry] = [] {
+        didSet {
+            directoryRevision = UUID()
+            refreshDisplay()
+        }
+    }
+    @Published private(set) var directoryRevision = UUID()
+    @Published private(set) var displaySnapshot = DirectorySnapshot(
+        entries: [], query: "", field: .name, ascending: true
+    )
+    @Published private(set) var displaying = false
     var selection: Set<URL> {
         get { tabs[activeIndex].selection }
         set { tabs[activeIndex].selection = newValue }
     }
-    var query: String {
-        get { tabs[activeIndex].search }
-        set { tabs[activeIndex].search = newValue }
+    var query: String { tabs[activeIndex].search }
+    @Published var sortField: FileSortField = .name {
+        didSet { if oldValue != sortField { refreshDisplay() } }
     }
-    @Published var sortField: FileSortField = .name
-    @Published var sortAscending = true
+    @Published var sortAscending = true {
+        didSet { if oldValue != sortAscending { refreshDisplay() } }
+    }
     @Published var layout: BrowserLayout = UserDefaults.standard.string(forKey: "layout").flatMap(BrowserLayout.init(rawValue:)) ?? .list {
         didSet { UserDefaults.standard.set(layout.rawValue, forKey: "layout") }
     }
-    @Published var showHidden = false
+    @Published var showHidden = false {
+        didSet { if showHidden != oldValue { reload() } }
+    }
     @Published var loading = false
     @Published var busy = false
     @Published var error: String?
@@ -67,6 +80,8 @@ final class BrowserModel: ObservableObject {
     @Published var favorites: [URL] = (UserDefaults.standard.stringArray(forKey: "favorites") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
     private var generation = UUID()
     private var loadTask: Task<Void, Never>?
+    private var displayTask: Task<Void, Never>?
+    private var displayGeneration = UUID()
     private var selectionAnchor: URL?
 
     init() {
@@ -85,12 +100,45 @@ final class BrowserModel: ObservableObject {
     var location: URL { tabs[activeIndex].history.current }
     var canGoBack: Bool { tabs[activeIndex].history.canGoBack }
     var canGoForward: Bool { tabs[activeIndex].history.canGoForward }
-    var displayed: [FileEntry] {
-        let filtered = query.isEmpty ? entries : entries.filter { $0.name.localizedCaseInsensitiveContains(query) }
-        return FileEntry.sorted(filtered, by: sortField, ascending: sortAscending)
+    var displayed: [FileEntry] { displaySnapshot.rows }
+    var visibleSelection: Set<URL> {
+        loading || displaying ? [] : displaySnapshot.visible(selection)
     }
-    var visibleSelection: Set<URL> { loading ? [] : selection.intersection(Set(displayed.map(\.id))) }
-    var selectedEntries: [FileEntry] { displayed.filter { selection.contains($0.id) } }
+    var selectedEntries: [FileEntry] {
+        loading || displaying ? [] : displaySnapshot.selectedEntries(selection)
+    }
+
+    /// Defer filtering, sorting and URL indexing for large folders. A short delay
+    /// coalesces typing, and revision checks discard stale work after navigation.
+    private func refreshDisplay() {
+        displayTask?.cancel()
+        let token = UUID()
+        displayGeneration = token
+        let source = entries
+        let filter = query
+        let field = sortField
+        let ascending = sortAscending
+
+        if source.count < 256 {
+            displaySnapshot = DirectorySnapshot(
+                entries: source, query: filter, field: field, ascending: ascending
+            )
+            displaying = false
+            return
+        }
+
+        displaying = true
+        displayTask = Task {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !Task.isCancelled else { return }
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                DirectorySnapshot(entries: source, query: filter, field: field, ascending: ascending)
+            }.value
+            guard !Task.isCancelled, token == displayGeneration else { return }
+            displaySnapshot = snapshot
+            displaying = false
+        }
+    }
 
     func reload(clear: Bool = false) {
         loadTask?.cancel()
@@ -123,8 +171,9 @@ final class BrowserModel: ObservableObject {
 
     func setSearch(_ value: String) {
         guard query != value else { return }
-        query = value
-        selection.formIntersection(Set(displayed.map(\.id)))
+        tabs[activeIndex].search = value
+        selection = []
+        refreshDisplay()
     }
 
     func openDirectory(_ url: URL) {
@@ -172,10 +221,11 @@ final class BrowserModel: ObservableObject {
             switch result {
             case .success(let found):
                 tabs[activeIndex].history = history
-                query = ""
+                tabs[activeIndex].search = ""
                 selection = []
                 selectionAnchor = nil
                 entries = found
+                selection.formIntersection(Set(found.map(\.id)))
             case .failure(let failure):
                 error = failure.localizedDescription
             }
@@ -205,7 +255,7 @@ final class BrowserModel: ObservableObject {
 
     func open(_ urls: Set<URL>) {
         guard !urls.isEmpty else { return }
-        if urls.count == 1, let id = urls.first, let entry = entries.first(where: { $0.id == id }), entry.isDirectory {
+        if urls.count == 1, let id = urls.first, let entry = displaySnapshot.entry(for: id), entry.isDirectory {
             openDirectory(id)
             return
         }
@@ -217,8 +267,8 @@ final class BrowserModel: ObservableObject {
     func selectIcon(_ url: URL) {
         let modifiers = NSEvent.modifierFlags
         if modifiers.contains(.shift), let anchor = selectionAnchor,
-           let a = displayed.firstIndex(where: { $0.id == anchor }),
-           let b = displayed.firstIndex(where: { $0.id == url }) {
+           let a = displaySnapshot.indexes[anchor],
+           let b = displaySnapshot.indexes[url] {
             let range = Set(displayed[min(a, b)...max(a, b)].map(\.id))
             selection = modifiers.contains(.command) ? selection.union(range) : range
         } else if modifiers.contains(.command) {
@@ -245,7 +295,7 @@ final class BrowserModel: ObservableObject {
     }
     func reveal(_ urls: Set<URL>) { NSWorkspace.shared.activateFileViewerSelecting(Array(urls)) }
     func paste(move: Bool) {
-        guard !busy && !loading else { return }
+        guard !busy && !loading && !displaying else { return }
         guard let files = NSPasteboard.general.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
@@ -257,11 +307,11 @@ final class BrowserModel: ObservableObject {
         operate { try FileSystem.transferBatch(files, to: folder, move: move) }
     }
     func askNewFolder() {
-        guard !busy && !loading else { return }
+        guard !busy && !loading && !displaying else { return }
         prompt = .folder(location)
     }
     func askRename() {
-        guard !busy && !loading, visibleSelection.count == 1,
+        guard !busy && !loading && !displaying, visibleSelection.count == 1,
               let url = visibleSelection.first else { return }
         prompt = .rename(url)
     }
@@ -278,7 +328,7 @@ final class BrowserModel: ObservableObject {
     }
     func askTrash(_ urls: Set<URL>? = nil) {
         let targets = urls ?? visibleSelection
-        guard !busy && !loading && !targets.isEmpty else { return }
+        guard !busy && !loading && !displaying && !targets.isEmpty else { return }
         trashTargets = Array(targets)
         confirmTrash = true
     }
@@ -310,8 +360,13 @@ final class BrowserModel: ObservableObject {
         saveFavorites()
     }
     private func saveFavorites() { UserDefaults.standard.set(favorites.map(\.path), forKey: "favorites") }
-    private func operate(_ operation: @escaping @Sendable () throws -> [URL]) {
-        guard !busy && !loading else {
+    func transfer(_ urls: Set<URL>, to directory: URL, move: Bool, completion: @escaping () -> Void) {
+        let ordered = urls.sorted { $0.path < $1.path }
+        operate(completion: completion) { try FileSystem.transferBatch(ordered, to: directory, move: move) }
+    }
+
+    private func operate(completion: (() -> Void)? = nil, _ operation: @escaping @Sendable () throws -> [URL]) {
+        guard !busy && !loading && !displaying else {
             error = "正在处理其他文件操作，请稍后重试。"
             return
         }
@@ -333,6 +388,7 @@ final class BrowserModel: ObservableObject {
             if !loading {
                 reload()
             }
+            completion?()
         }
     }
 }
