@@ -69,7 +69,7 @@ struct BrowserCommands: Commands {
             }.keyboardShortcut("v", modifiers: .command)
             Button("全选") {
                 if isTextEditing { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
-                else if let model { model.selection = Set(model.displayed.map(\.id)) }
+                else if let model { model.selection = Set(model.visibleEntries.map(\.id)) }
             }.keyboardShortcut("a", modifiers: .command)
             Button("将项目移动到此处") { model?.paste(move: true) }.keyboardShortcut("v", modifiers: [.command, .option])
                 .disabled(model == nil)

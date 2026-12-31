@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 import FinderCore
 
-/// Use AppKit's table on every supported macOS version to retain native row selection,
+/// Use AppKit's outline on every supported macOS version for inline folders,
 /// context menus, keyboard navigation, column resize and sort on Monterey and newer.
 @MainActor
 struct NativeFileTable: NSViewRepresentable {
@@ -21,6 +21,8 @@ struct NativeFileTable: NSViewRepresentable {
         table.allowsEmptySelection = true
         table.usesAlternatingRowBackgroundColors = true
         table.rowHeight = 26
+        table.indentationPerLevel = 18
+        table.indentationMarkerFollowsCell = true
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.delegate = context.coordinator
         table.dataSource = context.coordinator
@@ -35,6 +37,7 @@ struct NativeFileTable: NSViewRepresentable {
             column.width = field == .name ? 285 : (field == .modified ? 175 : 110)
             column.sortDescriptorPrototype = NSSortDescriptor(key: field.rawValue, ascending: true)
             table.addTableColumn(column)
+            if field == .name { table.outlineTableColumn = column }
         }
 
         let menu = NSMenu()
@@ -59,12 +62,31 @@ struct NativeFileTable: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
         let model: BrowserModel
         var onActivate: () -> Void
-        weak var table: NSTableView?
-        private var rows: [FileEntry] = []
+        private final class Node: NSObject {
+            var entry: FileEntry?
+            var children: [Node] = []
+            let message: String
+
+            init(entry: FileEntry) {
+                self.entry = entry
+                message = ""
+            }
+
+            init(message: String) {
+                self.message = message
+            }
+        }
+
+        weak var table: NSOutlineView?
+        private var roots: [Node] = []
+        private var nodes: [URL: Node] = [:]
         private var revision: UUID?
+        private var treeRevision: UUID?
+        private var tabID: UUID?
+        private var location: URL?
         private var isUpdating = false
         private var menuTargets: Set<URL> = []
 
@@ -79,10 +101,20 @@ struct NativeFileTable: NSViewRepresentable {
             defer { isUpdating = false }
 
             let snapshot = model.displaySnapshot
-            if revision != snapshot.revision {
-                rows = snapshot.rows
+            let newLocation = location != model.location || tabID != model.activeID
+            if newLocation || revision != snapshot.revision || treeRevision != model.tree.revision {
+                let previous = newLocation ? [:] : nodes
+                // Reuse stable object identities so AppKit tracks expansion and
+                // selection by item instead of fragile flattened row indexes.
+                nodes.removeAll(keepingCapacity: true)
+                roots = makeNodes(snapshot.rows, previous: previous)
                 revision = snapshot.revision
+                treeRevision = model.tree.revision
+                location = model.location
+                tabID = model.activeID
+
                 table.reloadData()
+                restoreExpansion(roots, in: table)
             }
 
             let descriptor = NSSortDescriptor(key: model.sortField.rawValue, ascending: model.sortAscending)
@@ -91,59 +123,132 @@ struct NativeFileTable: NSViewRepresentable {
                 table.sortDescriptors = [descriptor]
             }
 
-            let indexes = IndexSet(model.selection.compactMap { snapshot.indexes[$0] })
+            let indexes = IndexSet(model.selection.compactMap { url -> Int? in
+                guard let node = nodes[url] else { return nil }
+                let row = table.row(forItem: node)
+                return row >= 0 ? row : nil
+            })
             if table.selectedRowIndexes != indexes {
                 table.selectRowIndexes(indexes, byExtendingSelection: false)
             }
         }
 
-        func numberOfRows(in tableView: NSTableView) -> Int {
-            rows.count
+        private func makeNodes(_ entries: [FileEntry], previous: [URL: Node]) -> [Node] {
+            entries.map { entry in
+                let node = previous[entry.id] ?? Node(entry: entry)
+                node.entry = entry
+                nodes[entry.id] = node
+                if expandable(entry) {
+                    switch model.tree.branches[entry.url.path] {
+                    case .loaded(let snapshot):
+                        node.children = snapshot.rows.isEmpty ? [Node(message: "空文件夹")] :
+                            makeNodes(snapshot.rows, previous: previous)
+                    case .failed(let message):
+                        node.children = [Node(message: message)]
+                    case .loading, nil:
+                        node.children = [Node(message: "正在读取…")]
+                    }
+                } else {
+                    node.children = []
+                }
+                return node
+            }
         }
 
-        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard rows.indices.contains(row),
-                  let column = tableColumn,
+        private func restoreExpansion(_ children: [Node], in table: NSOutlineView) {
+            for node in children {
+                guard let entry = node.entry, expandable(entry) else { continue }
+                if model.tree.branches[entry.url.path] != nil {
+                    table.expandItem(node)
+                    restoreExpansion(node.children, in: table)
+                } else if table.isItemExpanded(node) {
+                    table.collapseItem(node, collapseChildren: true)
+                }
+            }
+        }
+
+        private func expandable(_ entry: FileEntry) -> Bool {
+            model.query.isEmpty && entry.isDirectory && !entry.isSymbolicLink
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+            (item as? Node)?.children.count ?? roots.count
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+            (item as? Node)?.children[index] ?? roots[index]
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+            guard let entry = (item as? Node)?.entry else { return false }
+            return expandable(entry)
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, shouldExpandItem item: Any) -> Bool {
+            guard let entry = (item as? Node)?.entry, expandable(entry) else { return false }
+            if !isUpdating {
+                guard !model.loading, !model.displaying else { return false }
+                model.expandFolder(entry)
+            }
+            return true
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, shouldCollapseItem item: Any) -> Bool {
+            if !isUpdating, let entry = (item as? Node)?.entry {
+                model.collapseFolder(entry.url)
+            }
+            return true
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+            (item as? Node)?.entry != nil
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+            guard let node = item as? Node, let column = tableColumn,
                   let field = FileSortField(rawValue: column.identifier.rawValue) else { return nil }
 
-            let entry = rows[row]
-            let identifier = column.identifier
             let cell: FileTableCell
-            if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? FileTableCell {
+            if let reused = outlineView.makeView(withIdentifier: column.identifier, owner: self) as? FileTableCell {
                 cell = reused
             } else {
                 cell = FileTableCell(showsIcon: field == .name)
-                cell.identifier = identifier
+                cell.identifier = column.identifier
             }
-            cell.configure(entry: entry, field: field)
+            if let entry = node.entry {
+                cell.configure(entry: entry, field: field)
+            } else {
+                cell.configureMessage(field == .name ? node.message : "")
+            }
             return cell
         }
 
-        func tableViewSelectionDidChange(_ notification: Notification) {
+        func outlineViewSelectionDidChange(_ notification: Notification) {
             guard !isUpdating, let table else { return }
             onActivate()
-            model.selection = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+            model.selection = Set(table.selectedRowIndexes.compactMap {
+                (table.item(atRow: $0) as? Node)?.entry?.id
+            })
         }
 
-        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-            guard !isUpdating, let descriptor = tableView.sortDescriptors.first,
+        func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+            guard !isUpdating, let descriptor = outlineView.sortDescriptors.first,
                   let key = descriptor.key,
                   let field = FileSortField(rawValue: key) else { return }
             model.sortField = field
             model.sortAscending = descriptor.ascending
         }
 
-        @objc func openClickedRow(_ sender: NSTableView) {
-            let row = sender.clickedRow
-            guard rows.indices.contains(row) else { return }
-            model.open([rows[row].id])
+        @objc func openClickedRow(_ sender: NSOutlineView) {
+            guard sender.clickedRow >= 0,
+                  let entry = (sender.item(atRow: sender.clickedRow) as? Node)?.entry else { return }
+            model.open([entry.id])
         }
 
         func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let table else { return }
-            if rows.indices.contains(table.clickedRow) {
-                let clicked = rows[table.clickedRow].id
+            if table.clickedRow >= 0, let clicked = (table.item(atRow: table.clickedRow) as? Node)?.entry?.id {
                 menuTargets = model.selection.contains(clicked) ? model.visibleSelection : [clicked]
             } else {
                 menuTargets = []
@@ -159,7 +264,7 @@ struct NativeFileTable: NSViewRepresentable {
             if menuTargets.count == 1, let url = menuTargets.first {
                 add("快速查看", action: #selector(previewItem), to: menu)
                 add("重新命名", action: #selector(renameItem), to: menu)
-                if rows.first(where: { $0.id == url })?.isDirectory == true {
+                if model.entry(for: url)?.isDirectory == true {
                     add("在新标签页中打开", action: #selector(openTab), to: menu)
                     add("添加到收藏", action: #selector(pinItem), to: menu)
                 }
@@ -195,7 +300,7 @@ struct NativeFileTable: NSViewRepresentable {
     }
 }
 
-private final class FileTableView: NSTableView {
+private final class FileTableView: NSOutlineView {
     var activationAction: (() -> Void)?
     var previewAction: (() -> Void)?
     var renameAction: (() -> Void)?
@@ -261,7 +366,15 @@ private final class FileTableCell: NSTableCellView {
 
     required init?(coder: NSCoder) { return nil }
 
+    func configureMessage(_ message: String) {
+        label.stringValue = message
+        label.textColor = .secondaryLabelColor
+        icon.image = nil
+        toolTip = message
+    }
+
     func configure(entry: FileEntry, field: FileSortField) {
+        label.textColor = .labelColor
         switch field {
         case .name:
             label.stringValue = entry.name

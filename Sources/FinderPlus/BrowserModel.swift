@@ -52,22 +52,30 @@ final class BrowserModel: ObservableObject {
         entries: [], query: "", field: .name, ascending: true
     )
     @Published private(set) var displaying = false
+    @Published private(set) var tree = DirectoryTree()
+    private var branchTasks: [String: Task<Void, Never>] = [:]
+    private var branchTokens: [String: UUID] = [:]
     var selection: Set<URL> {
         get { tabs[activeIndex].selection }
         set { tabs[activeIndex].selection = newValue }
     }
     var query: String { tabs[activeIndex].search }
     @Published var sortField: FileSortField = .name {
-        didSet { if oldValue != sortField { refreshDisplay() } }
+        didSet { if oldValue != sortField { refreshDisplay(); reloadExpandedFolders(sortOnly: true) } }
     }
     @Published var sortAscending = true {
-        didSet { if oldValue != sortAscending { refreshDisplay() } }
+        didSet { if oldValue != sortAscending { refreshDisplay(); reloadExpandedFolders(sortOnly: true) } }
     }
     @Published var layout: BrowserLayout = UserDefaults.standard.string(forKey: "layout").flatMap(BrowserLayout.init(rawValue:)) ?? .list {
-        didSet { UserDefaults.standard.set(layout.rawValue, forKey: "layout") }
+        didSet {
+            UserDefaults.standard.set(layout.rawValue, forKey: "layout")
+            if oldValue != layout { resetTree(); selection = displaySnapshot.visible(selection) }
+        }
     }
     @Published var showHidden = false {
-        didSet { if showHidden != oldValue { reload() } }
+        didSet {
+            if showHidden != oldValue { resetTree(); reload() }
+        }
     }
     @Published var loading = false
     @Published var busy = false
@@ -102,10 +110,93 @@ final class BrowserModel: ObservableObject {
     var canGoForward: Bool { tabs[activeIndex].history.canGoForward }
     var displayed: [FileEntry] { displaySnapshot.rows }
     var visibleSelection: Set<URL> {
-        loading || displaying ? [] : displaySnapshot.visible(selection)
+        loading || displaying ? [] : Set(selection.filter { entry(for: $0) != nil })
     }
     var selectedEntries: [FileEntry] {
-        loading || displaying ? [] : displaySnapshot.selectedEntries(selection)
+        loading || displaying ? [] : selection.compactMap { entry(for: $0) }.sorted { $0.url.path < $1.url.path }
+    }
+
+    func entry(for url: URL) -> FileEntry? {
+        if layout == .list && query.isEmpty {
+            return tree.entry(for: url, root: location, snapshot: displaySnapshot)
+        }
+        return displaySnapshot.entry(for: url)
+    }
+
+    var visibleEntries: [FileEntry] {
+        layout == .list && query.isEmpty ? tree.visibleEntries(in: displaySnapshot) : displayed
+    }
+
+    var visibleCount: Int {
+        layout == .list && query.isEmpty ? tree.visibleCount(root: location, snapshot: displaySnapshot) : displayed.count
+    }
+
+    func expandFolder(_ entry: FileEntry) {
+        guard !loading, !displaying, query.isEmpty, layout == .list, entry.isDirectory, !entry.isSymbolicLink,
+              self.entry(for: entry.id) != nil, tree.branches[entry.url.path] == nil else { return }
+        loadBranch(entry.url)
+    }
+
+    func collapseFolder(_ url: URL) {
+        let prefix = url.path + "/"
+        for path in Array(branchTasks.keys) where path == url.path || path.hasPrefix(prefix) {
+            branchTasks.removeValue(forKey: path)?.cancel()
+            branchTokens.removeValue(forKey: path)
+        }
+        tree.collapse(url)
+        selection = Set(selection.filter { !$0.path.hasPrefix(prefix) })
+    }
+
+    private func resetTree() {
+        for task in branchTasks.values { task.cancel() }
+        branchTasks.removeAll()
+        branchTokens.removeAll()
+        tree = DirectoryTree()
+    }
+
+    private func reloadExpandedFolders(sortOnly: Bool = false) {
+        guard layout == .list, query.isEmpty else { return }
+        for path in Array(tree.branches.keys) {
+            loadBranch(URL(fileURLWithPath: path, isDirectory: true), keepExisting: true, sortOnly: sortOnly)
+        }
+    }
+
+    private func loadBranch(_ folder: URL, keepExisting: Bool = false, sortOnly: Bool = false) {
+        let path = folder.path
+        let hadPendingLoad = branchTasks[path] != nil
+        branchTasks[path]?.cancel()
+        let token = UUID()
+        branchTokens[path] = token
+        let hidden = showHidden
+        let field = sortField
+        let ascending = sortAscending
+        let cached: [FileEntry]?
+        if sortOnly, !hadPendingLoad, case .loaded(let snapshot)? = tree.branches[path] {
+            cached = snapshot.rows
+        } else {
+            cached = nil
+        }
+        if !keepExisting { tree.set(.loading, at: folder) }
+        branchTasks[path] = Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let entries: [FileEntry]
+                    if let cached {
+                        entries = cached
+                    } else {
+                        entries = try FileSystem.directory(folder, showHidden: hidden)
+                    }
+                    return DirectorySnapshot(entries: entries, query: "", field: field, ascending: ascending)
+                }
+            }.value
+            guard !Task.isCancelled, branchTokens[path] == token else { return }
+            branchTasks.removeValue(forKey: path)
+            branchTokens.removeValue(forKey: path)
+            switch result {
+            case .success(let snapshot): tree.set(.loaded(snapshot), at: folder)
+            case .failure(let failure): tree.set(.failed(failure.localizedDescription), at: folder)
+            }
+        }
     }
 
     /// Defer filtering, sorting and URL indexing for large folders. A short delay
@@ -147,6 +238,7 @@ final class BrowserModel: ObservableObject {
         let folder = location
         let hidden = showHidden
         if clear {
+            resetTree()
             entries = []
             selectionAnchor = nil
         }
@@ -160,8 +252,10 @@ final class BrowserModel: ObservableObject {
             switch result {
             case .success(let found):
                 entries = found
-                selection.formIntersection(Set(found.map(\.id)))
+                reloadExpandedFolders()
+                if tree.branches.isEmpty { selection.formIntersection(Set(found.map(\.id))) }
             case .failure(let failure):
+                resetTree()
                 entries = []
                 selection = []
                 error = failure.localizedDescription
@@ -172,6 +266,7 @@ final class BrowserModel: ObservableObject {
     func setSearch(_ value: String) {
         guard query != value else { return }
         tabs[activeIndex].search = value
+        resetTree()
         selection = []
         refreshDisplay()
     }
@@ -220,6 +315,7 @@ final class BrowserModel: ObservableObject {
             loading = false
             switch result {
             case .success(let found):
+                resetTree()
                 tabs[activeIndex].history = history
                 tabs[activeIndex].search = ""
                 selection = []
@@ -254,8 +350,8 @@ final class BrowserModel: ObservableObject {
     func closeActiveTab() { closeTab(activeID) }
 
     func open(_ urls: Set<URL>) {
-        guard !urls.isEmpty else { return }
-        if urls.count == 1, let id = urls.first, let entry = displaySnapshot.entry(for: id), entry.isDirectory {
+        guard !loading, !displaying, !urls.isEmpty else { return }
+        if urls.count == 1, let id = urls.first, let entry = entry(for: id), entry.isDirectory {
             openDirectory(id)
             return
         }
@@ -327,7 +423,12 @@ final class BrowserModel: ObservableObject {
         }
     }
     func askTrash(_ urls: Set<URL>? = nil) {
-        let targets = urls ?? visibleSelection
+        let requested = urls ?? visibleSelection
+        // Do not trash a selected child separately when its parent is selected.
+        let paths = Set(requested.map(\.path))
+        let targets = requested.filter { url in
+            !FileSystem.ancestors(of: url).dropLast().contains { paths.contains($0.path) }
+        }
         guard !busy && !loading && !displaying && !targets.isEmpty else { return }
         trashTargets = Array(targets)
         confirmTrash = true

@@ -12,8 +12,6 @@ struct BrowserView: View {
     @State private var activeRight = false
     @State private var secondaryInitialized = false
     @State private var sidebarVisible = true
-    @State private var treeRoot = FileManager.default.homeDirectoryForCurrentUser
-    @State private var treeRefreshID = UUID()
 
     private var model: BrowserModel { dualPane && activeRight ? secondaryModel : primaryModel }
     private var otherModel: BrowserModel { activeRight ? primaryModel : secondaryModel }
@@ -119,7 +117,7 @@ struct BrowserView: View {
                 }
                 Picker("显示方式", selection: Binding(get: { model.layout }, set: { model.layout = $0 })) {
                     Image(systemName: "square.grid.2x2").help("图标").tag(BrowserLayout.icons)
-                    Image(systemName: "list.bullet").help("列表").tag(BrowserLayout.list)
+                    Image(systemName: "list.bullet.indent").help("树形列表").tag(BrowserLayout.list)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -153,13 +151,6 @@ struct BrowserView: View {
             DemoCapture.schedule(model: model)
             #endif
         }
-        .onChange(of: model.location) { location in
-            // Keep the selected folder discoverable when navigation leaves the
-            // currently displayed root (e.g. via sidebar favorites or Go To).
-            if ExplorerPath.relativeComponents(root: treeRoot, target: location) == nil {
-                treeRoot = location
-            }
-        }
         .sheet(item: Binding(get: { model.prompt }, set: { model.prompt = $0 })) { prompt in
             NameSheet(prompt: prompt, path: model.location.path) { value in
                 model.submit(prompt, value: value)
@@ -189,51 +180,8 @@ struct BrowserView: View {
     }
 
     private var sidebar: some View {
-        VSplitView {
-            favoritesList
-                .frame(minHeight: 124, idealHeight: 200, maxHeight: 275)
-            VStack(spacing: 0) {
-                HStack(spacing: 7) {
-                    Text("文件夹")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        treeRefreshID = UUID()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("刷新目录树")
-                    Menu {
-                        Button("当前文件夹作为根目录") { treeRoot = model.location }
-                        Button("个人文件夹") { treeRoot = home }
-                        Button("Macintosh HD") { treeRoot = URL(fileURLWithPath: "/", isDirectory: true) }
-                        Divider()
-                        Button("选择文件夹…") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseDirectories = true
-                            panel.canChooseFiles = false
-                            panel.allowsMultipleSelection = false
-                            panel.directoryURL = treeRoot
-                            if panel.runModal() == .OK, let url = panel.url {
-                                treeRoot = url
-                                model.openDirectory(url)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .help("选择目录树根目录")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                ExplorerOutlineView(model: model, rootURL: treeRoot, refreshID: treeRefreshID)
-            }
-            .frame(minHeight: 110, maxHeight: .infinity)
-        }
-        .background(.bar)
+        favoritesList
+            .background(.bar)
     }
 
     private var favoritesList: some View {

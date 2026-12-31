@@ -65,4 +65,65 @@ final class DirectorySnapshotTests: XCTestCase {
         let entry = try XCTUnwrap(FileSystem.directory(root).first(where: { $0.name == "loop" }))
         XCTAssertTrue(entry.isSymbolicLink)
     }
+    func testExpandedDirectoryTreeIncludesFilesAndNestedSelection() {
+        let root = URL(fileURLWithPath: "/demo", isDirectory: true)
+        let a = makeEntry(root, "A", folder: true)
+        let b = makeEntry(a.url, "B", folder: true)
+        let file = makeEntry(b.url, "document.txt")
+        let sibling = makeEntry(root, "standalone.txt")
+        let snapshot = makeSnapshot([sibling, a])
+        var tree = DirectoryTree()
+
+        tree.set(.loaded(makeSnapshot([b])), at: a.url)
+        tree.set(.loaded(makeSnapshot([file])), at: b.url)
+        XCTAssertEqual(tree.visibleEntries(in: snapshot), [a, b, file, sibling])
+        XCTAssertEqual(tree.visibleCount(root: root, snapshot: snapshot), 4)
+        XCTAssertEqual(tree.entry(for: file.url, root: root, snapshot: snapshot), file)
+
+        tree.collapse(a.url)
+        XCTAssertEqual(tree.visibleEntries(in: snapshot), [a, sibling])
+        XCTAssertEqual(tree.visibleCount(root: root, snapshot: snapshot), 2)
+        XCTAssertNil(tree.entry(for: file.url, root: root, snapshot: snapshot))
+        XCTAssertTrue(tree.branches.isEmpty)
+    }
+
+    func testTreeIgnoresBranchesOutsideVisibleRootAndSymbolicLinks() {
+        let root = URL(fileURLWithPath: "/demo", isDirectory: true)
+        let folder = makeEntry(root, "A", folder: true)
+        let file = makeEntry(folder.url, "file.txt")
+        var tree = DirectoryTree()
+        tree.set(.loaded(makeSnapshot([file])), at: folder.url)
+        let empty = makeSnapshot([])
+        XCTAssertNil(tree.entry(for: file.url, root: root, snapshot: empty))
+        XCTAssertEqual(tree.visibleCount(root: root, snapshot: empty), 0)
+
+        let link = FileEntry(url: folder.url, name: folder.name, isDirectory: true,
+                             isSymbolicLink: true, isHidden: false, size: 0,
+                             modified: .distantPast, kind: "链接")
+        let linked = makeSnapshot([link])
+        XCTAssertNil(tree.entry(for: file.url, root: root, snapshot: linked))
+        XCTAssertEqual(tree.visibleEntries(in: linked), [link])
+    }
+
+    func testCollapsingFolderDoesNotRemoveSimilarSiblingPath() {
+        let root = URL(fileURLWithPath: "/demo", isDirectory: true)
+        let a = makeEntry(root, "A", folder: true)
+        let ab = makeEntry(root, "AB", folder: true)
+        let file = makeEntry(ab.url, "file.txt")
+        var tree = DirectoryTree()
+        tree.set(.loading, at: a.url)
+        tree.set(.loaded(makeSnapshot([file])), at: ab.url)
+        tree.collapse(a.url)
+        XCTAssertEqual(tree.entry(for: file.url, root: root, snapshot: makeSnapshot([a, ab])), file)
+    }
+
+    private func makeSnapshot(_ entries: [FileEntry]) -> DirectorySnapshot {
+        DirectorySnapshot(entries: entries, query: "", field: .name, ascending: true)
+    }
+
+    private func makeEntry(_ parent: URL, _ name: String, folder: Bool = false) -> FileEntry {
+        FileEntry(url: parent.appendingPathComponent(name, isDirectory: folder), name: name,
+                  isDirectory: folder, isSymbolicLink: false, isHidden: false, size: 0,
+                  modified: .distantPast, kind: folder ? "文件夹" : "文件")
+    }
 }

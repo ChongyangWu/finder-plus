@@ -215,8 +215,8 @@ struct BrowserPane: View {
             }
             Spacer(minLength: 8)
             if model.loading || model.displaying || model.busy { ProgressView().controlSize(.small) }
-            Text(model.visibleSelection.isEmpty ? "\(model.displayed.count) 个项目" :
-                    "已选择 \(model.visibleSelection.count) / \(model.displayed.count) 个项目")
+            Text(model.visibleSelection.isEmpty ? "\(model.visibleCount) 个项目" :
+                    "已选择 \(model.visibleSelection.count) / \(model.visibleCount) 个项目")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
