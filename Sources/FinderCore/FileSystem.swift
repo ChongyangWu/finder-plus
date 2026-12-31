@@ -146,8 +146,8 @@ public enum FileSystem {
     public static func transferBatch(_ sources: [URL], to directory: URL, move: Bool) throws -> [URL] {
         let manager = FileManager.default
         var reservations = Set<String>()
-        let caseSensitive = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))
-            ?.volumeSupportsCaseSensitiveNames == true
+        let volumeValues = try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let caseSensitive = volumeValues?.volumeSupportsCaseSensitiveNames == true
 
         for source in sources {
             let target = try transferDestination(source, directory: directory, manager: manager)
