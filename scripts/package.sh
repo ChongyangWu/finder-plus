@@ -11,7 +11,7 @@ intel="$(swift build -c release --arch x86_64 --show-bin-path)/FinderPlus"
 app="dist/FinderPlus.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create "$arm" "$intel" -output "$app/Contents/MacOS/FinderPlus"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/FinderPlus"
+lipo "$app/Contents/MacOS/FinderPlus" -verify_arch arm64 x86_64
 for arch in arm64 x86_64; do
   echo "Verify deployment target: $arch"
   xcrun vtool -arch "$arch" -show-build "$app/Contents/MacOS/FinderPlus" | tee "dist/build-$arch.txt"
