@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "MacFinder",
+    name: "FinderPlus",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "MacFinder", targets: ["MacFinder"])],
+    products: [.executable(name: "FinderPlus", targets: ["FinderPlus"])],
     targets: [
         .target(name: "FinderCore"),
-        .executableTarget(name: "MacFinder", dependencies: ["FinderCore"]),
+        .executableTarget(name: "FinderPlus", dependencies: ["FinderCore"]),
         .testTarget(name: "FinderCoreTests", dependencies: ["FinderCore"])
     ]
 )

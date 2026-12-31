@@ -3,9 +3,9 @@ import SwiftUI
 import AppKit
 
 @main
-struct MacFinderApp: App {
+struct FinderPlusApp: App {
     var body: some Scene {
-        WindowGroup("Mac Finder") {
+        WindowGroup("FinderPlus") {
             BrowserView()
                 .frame(minWidth: 760, minHeight: 480)
         }
@@ -92,7 +92,7 @@ struct BrowserCommands: Commands {
 }
 #else
 import Foundation
-@main struct MacFinderCLI {
-    static func main() { print("MacFinder requires macOS 14 or later.") }
+@main struct FinderPlusCLI {
+    static func main() { print("FinderPlus requires macOS 14 or later.") }
 }
 #endif

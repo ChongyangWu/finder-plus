@@ -5,21 +5,21 @@ version="0.1.0"
 mkdir -p dist
 # Build each architecture separately; combine Mach-O slices with Apple's lipo.
 swift build -c release --arch arm64
-arm="$(swift build -c release --arch arm64 --show-bin-path)/MacFinder"
+arm="$(swift build -c release --arch arm64 --show-bin-path)/FinderPlus"
 swift build -c release --arch x86_64
-intel="$(swift build -c release --arch x86_64 --show-bin-path)/MacFinder"
-app="dist/MacFinder.app"
+intel="$(swift build -c release --arch x86_64 --show-bin-path)/FinderPlus"
+app="dist/FinderPlus.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-lipo -create "$arm" "$intel" -output "$app/Contents/MacOS/MacFinder"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/MacFinder"
+lipo -create "$arm" "$intel" -output "$app/Contents/MacOS/FinderPlus"
+lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/FinderPlus"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>org.alwaysme.macfinder</string>
-<key>CFBundleName</key><string>Mac Finder</string>
-<key>CFBundleDisplayName</key><string>Mac Finder</string>
-<key>CFBundleExecutable</key><string>MacFinder</string>
+<key>CFBundleIdentifier</key><string>org.alwaysme.finderplus</string>
+<key>CFBundleName</key><string>FinderPlus</string>
+<key>CFBundleDisplayName</key><string>FinderPlus</string>
+<key>CFBundleExecutable</key><string>FinderPlus</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
@@ -43,10 +43,10 @@ codesign --verify --strict "$app"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-ditto "$app" "$stage/MacFinder.app"
+ditto "$app" "$stage/FinderPlus.app"
 ln -s /Applications "$stage/Applications"
-dmg="dist/MacFinder-${version}-universal.dmg"
-hdiutil create -volname "Mac Finder" -srcfolder "$stage" -format UDZO -ov "$dmg"
+dmg="dist/FinderPlus-${version}-universal.dmg"
+hdiutil create -volname "FinderPlus" -srcfolder "$stage" -format UDZO -ov "$dmg"
 hdiutil verify "$dmg"
-shasum -a 256 "$dmg" > "dist/MacFinder-${version}-universal.dmg.sha256"
+shasum -a 256 "$dmg" > "dist/FinderPlus-${version}-universal.dmg.sha256"
 echo "打包完成: $dmg"
