@@ -4,6 +4,18 @@
 
 一个独立的 macOS 原生文件管理器。以系统访达的操作习惯为基础，补充更高效的文件浏览和整理功能。项目使用 SwiftUI、AppKit 与 Foundation，不依赖 Electron 或 WebView。
 
+## 界面截图
+
+以下为 FinderPlus 实际运行界面，使用演示文件夹截图。
+
+**浅色模式 · 列表浏览**
+
+![FinderPlus 浅色模式列表](docs/screenshots/finderplus-light.png)
+
+**深色模式 · 图标浏览**
+
+![FinderPlus 深色模式图标](docs/screenshots/finderplus-dark.png)
+
 ## 第一阶段（0.1.0）
 
 - 原生窗口、侧边栏和系统工具栏，自动跟随 macOS 浅色 / 深色与强调色。
@@ -15,9 +27,19 @@
 - 不自动覆盖重名文件，不提供永久删除；文件系统错误显示给用户。
 - 文件信息侧栏、状态栏；文件目录读取和文件操作在后台执行。
 
-## 在 Mac 上运行
+## 安装 FinderPlus
 
-要求 macOS 12（Monterey）及以上，Xcode 15 / Swift 5.9 或更新版本。
+运行预编译安装包要求 **macOS 12.0（Monterey）或更新版本**，支持 Apple Silicon 与 Intel Mac，无需安装 Xcode。
+
+1. 打开 [最新成功构建](https://github.com/ChongyangWu/finder-plus/actions/runs/52939732036)，在 Artifacts 下载 `FinderPlus-universal-dmg`。
+2. 解压 ZIP，打开 `FinderPlus-0.1.0-universal.dmg`。
+3. 将 FinderPlus.app 拖到 Applications。
+
+此版本采用开发用 ad hoc 签名，尚未经过 Apple 公证。请勿为运行软件关闭系统全局安全设置。
+
+## 从源码构建
+
+开发环境需要 Xcode 15 / Swift 5.9 或更新版本，使用与 Xcode 对应的受支持 macOS（例如 Xcode 15.0.x 需 macOS 13.5+）。开发工具的最低系统要求与 FinderPlus 的运行目标不同。
 
 ```bash
 git clone https://github.com/ChongyangWu/finder-plus.git
@@ -33,7 +55,7 @@ bash scripts/package.sh
 open dist/FinderPlus-0.1.0-universal.dmg
 ```
 
-打包产物采用临时（ad hoc）签名，供本地开发测试，不是已通过 Apple 公证的正式发行版本。请勿为运行未知软件关闭系统全局安全设置。GitHub Actions 用真实 macOS runner 编译、运行单元测试并生成适用于 Apple Silicon 与 Intel Mac 的通用 DMG 安装镜像。在 [Actions](https://github.com/ChongyangWu/finder-plus/actions) 的成功构建中下载 FinderPlus-universal-dmg 制品，解压外层 ZIP 后打开 DMG，把 FinderPlus.app 拖入 Applications。
+[GitHub Actions](https://github.com/ChongyangWu/finder-plus/actions) 自动编译、运行单元测试、校验二进制最低系统版本并生成通用 DMG。
 
 ## 操作习惯
 
