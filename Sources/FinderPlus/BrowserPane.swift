@@ -2,6 +2,7 @@
 import AppKit
 import FinderCore
 import SwiftUI
+import QuickLook
 
 /// A single pane owns presentation only. Navigation and filesystem state are
 /// provided by its independent BrowserModel.
@@ -30,6 +31,30 @@ struct BrowserPane: View {
             if dualPane && isActive {
                 Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false)
             }
+        }
+        .quickLookPreview($model.quickLook)
+        .sheet(item: $model.prompt) { prompt in
+            NameSheet(prompt: prompt) { value in
+                model.submit(prompt, value: value)
+            }
+        }
+        .alert("无法完成操作", isPresented: Binding(
+            get: { model.error != nil },
+            set: { if !$0 { model.error = nil } }
+        )) {
+            Button("好", role: .cancel) { model.error = nil }
+        } message: {
+            Text(model.error ?? "")
+        }
+        .confirmationDialog(
+            "将 \(model.trashTargets.count) 个项目移到废纸篓？",
+            isPresented: $model.confirmTrash,
+            titleVisibility: .visible
+        ) {
+            Button("移到废纸篓", role: .destructive) { model.trash() }
+            Button("取消", role: .cancel) { model.trashTargets = [] }
+        } message: {
+            Text("可以在系统废纸篓中恢复这些项目。")
         }
     }
 
@@ -99,7 +124,7 @@ struct BrowserPane: View {
                                 .font(.callout)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.center)
-                                
+
                         }
                         .frame(maxWidth: .infinity, minHeight: 106)
                         .padding(5)
@@ -139,10 +164,10 @@ struct BrowserPane: View {
         } else {
             Button("打开") { onActivate(); model.open(ids) }
             if ids.count == 1, let url = ids.first {
-                Button("快速查看") { onActivate(); model.quickLook = url }
-                Button("重新命名") { onActivate(); model.prompt = .rename(url) }
-                    .disabled(model.busy || model.loading)
-                if model.entries.first(where: { $0.id == url })?.isDirectory == true {
+                Button("快速查看") { onActivate(); model.preview(url) }
+                Button("重新命名") { onActivate(); model.askRename(url) }
+                    .disabled(model.busy || !model.isReady)
+                if model.entry(for: url)?.isDirectory == true {
                     Button("在新标签页中打开") { onActivate(); model.newTab(url) }
                     Button("添加到收藏") { onActivate(); model.pin(url) }
                 }
@@ -153,14 +178,15 @@ struct BrowserPane: View {
             Button("在访达中显示") { onActivate(); model.reveal(ids) }
             Divider()
             Button("移到废纸篓…", role: .destructive) { onActivate(); model.askTrash(ids) }
-                .disabled(model.busy)
+                .disabled(model.busy || !model.isReady)
         }
     }
 
     private func inspector(model: BrowserModel) -> some View {
-        ScrollView {
+        let selected = model.selectedEntries
+        return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let entry = model.selectedEntries.first, model.selectedEntries.count == 1 {
+                if let entry = selected.first, selected.count == 1 {
                     FileIcon(url: entry.url, size: 90, isDirectory: entry.isDirectory).frame(maxWidth: .infinity)
                     Text(entry.name).font(.headline).textSelection(.enabled)
                     infoRow("种类", entry.kind)
@@ -169,10 +195,10 @@ struct BrowserPane: View {
                     Divider()
                     Text("位置").foregroundStyle(.secondary)
                     Text(entry.url.deletingLastPathComponent().path).font(.caption).textSelection(.enabled)
-                    Button("快速查看") { onActivate(); model.quickLook = entry.url }.frame(maxWidth: .infinity)
+                    Button("快速查看") { onActivate(); model.preview(entry.url) }.frame(maxWidth: .infinity)
                 } else {
                     Image(systemName: "info.circle").font(.largeTitle).foregroundStyle(.secondary)
-                    Text(model.visibleSelection.isEmpty ? "选择一个项目以查看信息" : "已选择 \(model.visibleSelection.count) 个项目")
+                    Text(selected.isEmpty ? "选择一个项目以查看信息" : "已选择 \(selected.count) 个项目")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -190,7 +216,9 @@ struct BrowserPane: View {
     }
 
     private func statusBar(model: BrowserModel) -> some View {
-        HStack(spacing: 8) {
+        let selectedCount = model.visibleSelection.count
+        let visibleCount = model.visibleCount
+        return HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 3) {
                     ForEach(FileSystem.ancestors(of: model.location), id: \.self) { url in
@@ -215,8 +243,8 @@ struct BrowserPane: View {
             }
             Spacer(minLength: 8)
             if model.loading || model.displaying || model.busy { ProgressView().controlSize(.small) }
-            Text(model.visibleSelection.isEmpty ? "\(model.visibleCount) 个项目" :
-                    "已选择 \(model.visibleSelection.count) / \(model.visibleCount) 个项目")
+            Text(selectedCount == 0 ? "\(visibleCount) 个项目" :
+                    "已选择 \(selectedCount) / \(visibleCount) 个项目")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }

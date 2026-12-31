@@ -98,4 +98,64 @@ final class FileSystemTests: XCTestCase {
         XCTAssertTrue(try FileSystem.directory(target).isEmpty)
     }
 
+    func testCopyingSymbolicLinkDoesNotTraverseItsTarget() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = try FileSystem.createFolder(in: root, name: "Destination")
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: destination)
+
+        let copied = try FileSystem.transfer(link, to: destination, move: false)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: copied.path), destination.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: link.path))
+    }
+
+    func testTransferRejectsDestinationThroughSymbolicLinkToSource() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try FileSystem.createFolder(in: root, name: "Source")
+        let nested = try FileSystem.createFolder(in: source, name: "Nested")
+        let alias = root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: nested)
+
+        XCTAssertThrowsError(try FileSystem.transfer(source, to: alias, move: false))
+        XCTAssertTrue(try FileSystem.directory(nested).isEmpty)
+    }
+
+    func testCaseOnlyRenamePreservesContentsAndActualName() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Report.txt")
+        try Data("content".utf8).write(to: source)
+
+        let renamed = try FileSystem.rename(source, to: "report.txt")
+        XCTAssertEqual(try FileSystem.directory(root).map(\.name), ["report.txt"])
+        XCTAssertEqual(try String(contentsOf: renamed), "content")
+    }
+
+    func testDanglingDestinationLinkIsNeverOverwritten() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.txt")
+        try Data("data".utf8).write(to: source)
+        let target = root.appendingPathComponent("target.txt")
+        let missing = root.appendingPathComponent("missing.txt")
+        try FileManager.default.createSymbolicLink(at: target, withDestinationURL: missing)
+
+        XCTAssertThrowsError(try FileSystem.rename(source, to: "target.txt"))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: target.path), missing.path)
+        XCTAssertEqual(try String(contentsOf: source), "data")
+    }
+
+    #if os(macOS)
+    func testTrashPreflightStopsBeforeTouchingExistingFile() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: source)
+        XCTAssertThrowsError(try FileSystem.trashBatch([source, root.appendingPathComponent("missing.txt")]))
+        XCTAssertEqual(try String(contentsOf: source), "keep")
+    }
+    #endif
+
 }

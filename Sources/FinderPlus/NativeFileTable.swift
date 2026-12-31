@@ -69,6 +69,7 @@ struct NativeFileTable: NSViewRepresentable {
             var entry: FileEntry?
             var children: [Node] = []
             let message: String
+            lazy var loadingPlaceholder = Node(message: "正在读取…")
 
             init(entry: FileEntry) {
                 self.entry = entry
@@ -82,9 +83,10 @@ struct NativeFileTable: NSViewRepresentable {
 
         weak var table: NSOutlineView?
         private var roots: [Node] = []
-        private var nodes: [URL: Node] = [:]
+        private var nodes: [String: Node] = [:]
         private var revision: UUID?
         private var treeRevision: UUID?
+        private var branchRevisions: [String: UUID] = [:]
         private var tabID: UUID?
         private var location: URL?
         private var isUpdating = false
@@ -102,20 +104,20 @@ struct NativeFileTable: NSViewRepresentable {
 
             let snapshot = model.displaySnapshot
             let newLocation = location != model.location || tabID != model.activeID
-            if newLocation || revision != snapshot.revision || treeRevision != model.tree.revision {
+            if newLocation || revision != snapshot.revision {
                 let previous = newLocation ? [:] : nodes
-                // Reuse stable object identities so AppKit tracks expansion and
-                // selection by item instead of fragile flattened row indexes.
                 nodes.removeAll(keepingCapacity: true)
                 roots = makeNodes(snapshot.rows, previous: previous)
                 revision = snapshot.revision
-                treeRevision = model.tree.revision
                 location = model.location
                 tabID = model.activeID
-
                 table.reloadData()
                 restoreExpansion(roots, in: table)
+            } else if treeRevision != model.tree.revision {
+                updateChangedBranches(in: table)
             }
+            treeRevision = model.tree.revision
+            branchRevisions = model.tree.branchRevisions
 
             let descriptor = NSSortDescriptor(key: model.sortField.rawValue, ascending: model.sortAscending)
             if table.sortDescriptors.first?.key != descriptor.key ||
@@ -124,7 +126,7 @@ struct NativeFileTable: NSViewRepresentable {
             }
 
             let indexes = IndexSet(model.selection.compactMap { url -> Int? in
-                guard let node = nodes[url] else { return nil }
+                guard let node = nodes[url.path] else { return nil }
                 let row = table.row(forItem: node)
                 return row >= 0 ? row : nil
             })
@@ -133,25 +135,67 @@ struct NativeFileTable: NSViewRepresentable {
             }
         }
 
-        private func makeNodes(_ entries: [FileEntry], previous: [URL: Node]) -> [Node] {
+        private func makeNodes(_ entries: [FileEntry], previous: [String: Node]) -> [Node] {
             entries.map { entry in
-                let node = previous[entry.id] ?? Node(entry: entry)
+                let path = entry.url.path
+                let node = previous[path] ?? Node(entry: entry)
                 node.entry = entry
-                nodes[entry.id] = node
-                if expandable(entry) {
-                    switch model.tree.branches[entry.url.path] {
-                    case .loaded(let snapshot):
-                        node.children = snapshot.rows.isEmpty ? [Node(message: "空文件夹")] :
-                            makeNodes(snapshot.rows, previous: previous)
-                    case .failed(let message):
-                        node.children = [Node(message: message)]
-                    case .loading, nil:
-                        node.children = [Node(message: "正在读取…")]
-                    }
-                } else {
-                    node.children = []
-                }
+                nodes[path] = node
+                loadChildren(of: node, previous: previous)
                 return node
+            }
+        }
+
+        private func loadChildren(of node: Node, previous: [String: Node]) {
+            guard let entry = node.entry, expandable(entry) else {
+                node.children = []
+                return
+            }
+
+            switch model.tree.branches[entry.url.path] {
+            case .loaded(let snapshot):
+                node.children = snapshot.rows.isEmpty ? [Node(message: "空文件夹")] :
+                    makeNodes(snapshot.rows, previous: previous)
+            case .failed(let message):
+                node.children = [Node(message: message)]
+            case .loading, nil:
+                // The disclosure arrow has a lazily allocated placeholder;
+                // thousands of collapsed folders need no extra child objects.
+                node.children = []
+            }
+        }
+
+        private func detachDescendants(of node: Node, previous: inout [String: Node]) {
+            for child in node.children {
+                if let path = child.entry?.url.path {
+                    previous[path] = child
+                    nodes.removeValue(forKey: path)
+                }
+                detachDescendants(of: child, previous: &previous)
+            }
+        }
+
+        /// A branch load or collapse updates only that subtree. Full-table
+        /// reloads are reserved for a different directory or root snapshot.
+        private func updateChangedBranches(in table: NSOutlineView) {
+            let current = model.tree.branchRevisions
+            let changed = Set(branchRevisions.keys).union(current.keys)
+                .filter { branchRevisions[$0] != current[$0] }
+                .sorted { $0.count < $1.count }
+            var handled: [String] = []
+            for path in changed {
+                guard !handled.contains(where: { path.hasPrefix($0 + "/") }),
+                      let node = nodes[path] else { continue }
+
+                if current[path] == nil && table.isItemExpanded(node) {
+                    table.collapseItem(node, collapseChildren: true)
+                }
+                var previous: [String: Node] = [:]
+                detachDescendants(of: node, previous: &previous)
+                loadChildren(of: node, previous: previous)
+                table.reloadItem(node, reloadChildren: true)
+                restoreExpansion([node], in: table)
+                handled.append(path)
             }
         }
 
@@ -172,11 +216,14 @@ struct NativeFileTable: NSViewRepresentable {
         }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-            (item as? Node)?.children.count ?? roots.count
+            guard let node = item as? Node else { return roots.count }
+            if node.children.isEmpty, let entry = node.entry, expandable(entry) { return 1 }
+            return node.children.count
         }
 
         func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-            (item as? Node)?.children[index] ?? roots[index]
+            guard let node = item as? Node else { return roots[index] }
+            return node.children.isEmpty ? node.loadingPlaceholder : node.children[index]
         }
 
         func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
@@ -224,7 +271,7 @@ struct NativeFileTable: NSViewRepresentable {
         }
 
         func outlineViewSelectionDidChange(_ notification: Notification) {
-            guard !isUpdating, let table else { return }
+            guard !isUpdating, model.isReady, let table else { return }
             onActivate()
             model.selection = Set(table.selectedRowIndexes.compactMap {
                 (table.item(atRow: $0) as? Node)?.entry?.id
@@ -235,8 +282,7 @@ struct NativeFileTable: NSViewRepresentable {
             guard !isUpdating, let descriptor = outlineView.sortDescriptors.first,
                   let key = descriptor.key,
                   let field = FileSortField(rawValue: key) else { return }
-            model.sortField = field
-            model.sortAscending = descriptor.ascending
+            model.setSort(field: field, ascending: descriptor.ascending)
         }
 
         @objc func openClickedRow(_ sender: NSOutlineView) {
@@ -247,9 +293,10 @@ struct NativeFileTable: NSViewRepresentable {
 
         func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
-            guard let table else { return }
+            menuTargets = []
+            guard model.isReady, let table else { return }
             if table.clickedRow >= 0, let clicked = (table.item(atRow: table.clickedRow) as? Node)?.entry?.id {
-                menuTargets = model.selection.contains(clicked) ? model.visibleSelection : [clicked]
+                menuTargets = model.validatedTargets(model.selection.contains(clicked) ? model.selection : [clicked])
             } else {
                 menuTargets = []
             }
@@ -286,13 +333,12 @@ struct NativeFileTable: NSViewRepresentable {
         @objc private func newFolder() { model.askNewFolder() }
         @objc private func pasteItems() { model.paste(move: false) }
         @objc private func openItems() { model.open(menuTargets) }
-        @objc private func previewItem() { model.quickLook = menuTargets.first }
+        @objc private func previewItem() { if let url = menuTargets.first { model.preview(url) } }
         @objc private func renameItem() {
-            guard !model.busy, !model.loading, let url = menuTargets.first else { return }
-            model.prompt = .rename(url)
+            if let url = menuTargets.first { model.askRename(url) }
         }
-        @objc private func openTab() { if let url = menuTargets.first { model.newTab(url) } }
-        @objc private func pinItem() { if let url = menuTargets.first { model.pin(url) } }
+        @objc private func openTab() { if let url = model.validatedTargets(menuTargets).first { model.newTab(url) } }
+        @objc private func pinItem() { if let url = model.validatedTargets(menuTargets).first { model.pin(url) } }
         @objc private func copyItems() { model.copy(menuTargets) }
         @objc private func copyPaths() { model.copyPaths(menuTargets) }
         @objc private func revealItems() { model.reveal(menuTargets) }
@@ -358,8 +404,10 @@ private final class FileTableCell: NSTableCellView {
         } else {
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5).isActive = true
         }
+        let trailingConstraint = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4)
+        trailingConstraint.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
+            trailingConstraint,
             label.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }

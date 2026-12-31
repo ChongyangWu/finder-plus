@@ -116,7 +116,10 @@ final class SidebarStore: ObservableObject {
         #if DEBUG
         if DemoCapture.directory != nil { return }
         #endif
-        recent.visit(url)
+        var next = recent
+        next.visit(url)
+        guard next.urls != recent.urls else { return }
+        recent = next
         defaults.set(recent.urls.map(\.path), forKey: "recentFolders")
     }
 
@@ -128,7 +131,7 @@ final class SidebarStore: ObservableObject {
     func refreshVolumes() {
         refreshTask?.cancel()
         refreshTask = Task {
-            let result = await Task.detached(priority: .utility) { Self.readLocations() }.value
+            let result = await BackgroundWork.run(priority: .utility) { Self.readLocations() }
             guard !Task.isCancelled else { return }
             volumes = result.volumes
             cloud = result.cloud

@@ -12,4 +12,9 @@ public enum ExplorerPath {
         }
         return Array(destination.dropFirst(base.count))
     }
+
+    public static func isRelated(_ first: URL, _ second: URL) -> Bool {
+        relativeComponents(root: first, target: second) != nil ||
+            relativeComponents(root: second, target: first) != nil
+    }
 }

@@ -41,6 +41,9 @@ jobs:
       - name: Verify Swift toolchain
         run: swift --version
 
+      - name: Check source style
+        run: bash scripts/check-style.sh
+
       - name: Run tests
         run: swift test
 

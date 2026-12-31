@@ -19,7 +19,7 @@ enum BrowserLayout: String, CaseIterable {
 enum NamePrompt: Identifiable {
     case folder(URL)
     case rename(URL)
-    case goTo
+    case goTo(URL)
 
     var id: String {
         switch self {
@@ -42,12 +42,8 @@ final class BrowserModel: ObservableObject {
     @Published private(set) var tabs: [BrowserTab]
     @Published private(set) var activeID: UUID
     @Published private(set) var entries: [FileEntry] = [] {
-        didSet {
-            directoryRevision = UUID()
-            refreshDisplay()
-        }
+        didSet { refreshDisplay() }
     }
-    @Published private(set) var directoryRevision = UUID()
     @Published private(set) var displaySnapshot = DirectorySnapshot(
         entries: [], query: "", field: .name, ascending: true
     )
@@ -57,28 +53,56 @@ final class BrowserModel: ObservableObject {
     private var branchTokens: [String: UUID] = [:]
     var selection: Set<URL> {
         get { tabs[activeIndex].selection }
-        set { tabs[activeIndex].selection = newValue }
+        set {
+            if tabs[activeIndex].selection != newValue { tabs[activeIndex].selection = newValue }
+        }
     }
     var query: String { tabs[activeIndex].search }
-    @Published var sortField: FileSortField = .name {
-        didSet { if oldValue != sortField { refreshDisplay(); reloadExpandedFolders(sortOnly: true) } }
+    private struct SortOrder: Equatable {
+        var field: FileSortField = .name
+        var ascending = true
     }
-    @Published var sortAscending = true {
-        didSet { if oldValue != sortAscending { refreshDisplay(); reloadExpandedFolders(sortOnly: true) } }
+
+    @Published private var sortOrder = SortOrder()
+
+    var sortField: FileSortField {
+        get { sortOrder.field }
+        set { setSort(field: newValue, ascending: sortAscending) }
     }
+
+    var sortAscending: Bool {
+        get { sortOrder.ascending }
+        set { setSort(field: sortField, ascending: newValue) }
+    }
+
+    func setSort(field: FileSortField, ascending: Bool) {
+        let next = SortOrder(field: field, ascending: ascending)
+        guard next != sortOrder else { return }
+        sortOrder = next
+        refreshDisplay()
+        reloadExpandedFolders(sortOnly: true)
+    }
+
     @Published var layout: BrowserLayout = UserDefaults.standard.string(forKey: "layout").flatMap(BrowserLayout.init(rawValue:)) ?? .list {
         didSet {
             UserDefaults.standard.set(layout.rawValue, forKey: "layout")
-            if oldValue != layout { resetTree(); selection = displaySnapshot.visible(selection) }
+            if oldValue != layout {
+                resetTree()
+                selectionAnchor = nil
+                selection = displaySnapshot.visible(selection)
+            }
         }
     }
     @Published var showHidden = false {
         didSet {
-            if showHidden != oldValue { resetTree(); reload() }
+            if showHidden != oldValue {
+                resetTree()
+                reload()
+            }
         }
     }
-    @Published var loading = false
-    @Published var busy = false
+    @Published private(set) var loading = false
+    @Published private(set) var busy = false
     @Published var error: String?
     @Published var prompt: NamePrompt?
     @Published var quickLook: URL?
@@ -90,6 +114,7 @@ final class BrowserModel: ObservableObject {
     private var displayTask: Task<Void, Never>?
     private var displayGeneration = UUID()
     private var selectionAnchor: URL?
+    private var pendingChangedFolders: Set<URL> = []
 
     init() {
         var initialDirectory = FileManager.default.homeDirectoryForCurrentUser
@@ -108,8 +133,19 @@ final class BrowserModel: ObservableObject {
     var canGoBack: Bool { tabs[activeIndex].history.canGoBack }
     var canGoForward: Bool { tabs[activeIndex].history.canGoForward }
     var displayed: [FileEntry] { displaySnapshot.rows }
-    var visibleSelection: Set<URL> {
-        loading || displaying ? [] : Set(selection.filter { entry(for: $0) != nil })
+    var isReady: Bool { !loading && !displaying }
+    var visibleSelection: Set<URL> { validatedTargets(selection) }
+
+    /// Context menus and keyboard shortcuts use the same validation as selection.
+    /// A stale row or collapsed branch must never become an operation target.
+    func validatedTargets(_ urls: Set<URL>) -> Set<URL> {
+        guard isReady else { return [] }
+        return Set(urls.compactMap { entry(for: $0)?.id })
+    }
+
+    func selectAll() {
+        guard isReady else { return }
+        selection = Set(visibleEntries.map(\.id))
     }
     var selectedEntries: [FileEntry] {
         loading || displaying ? [] : selection.compactMap { entry(for: $0) }.sorted { $0.url.path < $1.url.path }
@@ -175,9 +211,9 @@ final class BrowserModel: ObservableObject {
         } else {
             cached = nil
         }
-        if !keepExisting { tree.set(.loading, at: folder) }
+        if !keepExisting || !sortOnly { tree.set(.loading, at: folder) }
         branchTasks[path] = Task {
-            let result = await Task.detached(priority: .userInitiated) {
+            let result = await BackgroundWork.run {
                 Result {
                     let entries: [FileEntry]
                     if let cached {
@@ -187,7 +223,7 @@ final class BrowserModel: ObservableObject {
                     }
                     return DirectorySnapshot(entries: entries, query: "", field: field, ascending: ascending)
                 }
-            }.value
+            }
             guard !Task.isCancelled, branchTokens[path] == token else { return }
             branchTasks.removeValue(forKey: path)
             branchTokens.removeValue(forKey: path)
@@ -195,6 +231,7 @@ final class BrowserModel: ObservableObject {
             case .success(let snapshot): tree.set(.loaded(snapshot), at: folder)
             case .failure(let failure): tree.set(.failed(failure.localizedDescription), at: folder)
             }
+            pruneTreeAndSelection()
         }
     }
 
@@ -214,6 +251,7 @@ final class BrowserModel: ObservableObject {
                 entries: source, query: filter, field: field, ascending: ascending
             )
             displaying = false
+            pruneTreeAndSelection()
             return
         }
 
@@ -221,45 +259,80 @@ final class BrowserModel: ObservableObject {
         displayTask = Task {
             try? await Task.sleep(nanoseconds: 100_000_000)
             guard !Task.isCancelled else { return }
-            let snapshot = await Task.detached(priority: .userInitiated) {
+            let snapshot = await BackgroundWork.run {
                 DirectorySnapshot(entries: source, query: filter, field: field, ascending: ascending)
-            }.value
+            }
             guard !Task.isCancelled, token == displayGeneration else { return }
             displaySnapshot = snapshot
             displaying = false
+            pruneTreeAndSelection()
         }
     }
 
-    func reload(clear: Bool = false) {
+    private func pruneTreeAndSelection() {
+        guard !loading, !displaying else { return }
+        var next = tree
+        let removed = next.prune(root: location, snapshot: displaySnapshot)
+        if !removed.isEmpty { tree = next }
+        for path in removed {
+            branchTasks.removeValue(forKey: path)?.cancel()
+            branchTokens.removeValue(forKey: path)
+        }
+
+        // Keep selected children while a still-expanded ancestor is being
+        // refreshed. Once all reads settle, discard missing/hidden selections.
+        if branchTasks.isEmpty && !loading && !displaying {
+            selection = validatedTargets(selection)
+            if let anchor = selectionAnchor, entry(for: anchor) == nil {
+                selectionAnchor = nil
+            }
+        }
+    }
+
+    func filesDidChange(_ folders: Set<URL>) {
+        pendingChangedFolders.formUnion(folders)
+        refreshPendingChanges()
+    }
+
+    private func refreshPendingChanges() {
+        guard !loading else { return }
+        let folders = pendingChangedFolders
+        pendingChangedFolders.removeAll()
+        if folders.contains(where: { ExplorerPath.isRelated(location, $0) }) {
+            reload()
+        }
+    }
+
+    func reload(clear: Bool = false, recordVisit: Bool = false) {
         loadTask?.cancel()
         let token = UUID()
         generation = token
         let folder = location
         let hidden = showHidden
+        loading = true
         if clear {
             resetTree()
             entries = []
             selectionAnchor = nil
         }
-        loading = true
         loadTask = Task {
-            let result = await Task.detached(priority: .userInitiated) {
+            let result = await BackgroundWork.run {
                 Result { try FileSystem.directory(folder, showHidden: hidden) }
-            }.value
+            }
             guard token == self.generation, !Task.isCancelled else { return }
             loading = false
             switch result {
             case .success(let found):
-                SidebarStore.shared.recordVisit(folder)
-                entries = found
+                if recordVisit { SidebarStore.shared.recordVisit(folder) }
                 reloadExpandedFolders()
-                if tree.branches.isEmpty { selection.formIntersection(Set(found.map(\.id))) }
+                entries = found
             case .failure(let failure):
                 resetTree()
                 entries = []
                 selection = []
                 error = failure.localizedDescription
             }
+            refreshPendingChanges()
         }
     }
 
@@ -267,6 +340,7 @@ final class BrowserModel: ObservableObject {
         guard query != value else { return }
         tabs[activeIndex].search = value
         resetTree()
+        selectionAnchor = nil
         selection = []
         refreshDisplay()
     }
@@ -274,7 +348,10 @@ final class BrowserModel: ObservableObject {
     func openDirectory(_ url: URL) {
         var history = tabs[activeIndex].history
         history.visit(url)
-        guard history.current.path != location.path else { return }
+        guard history.current.path != location.path else {
+            if loading { reload() }
+            return
+        }
         navigate(to: history)
     }
 
@@ -308,24 +385,26 @@ final class BrowserModel: ObservableObject {
         loading = true
 
         loadTask = Task {
-            let result = await Task.detached(priority: .userInitiated) {
+            let result = await BackgroundWork.run {
                 Result { try FileSystem.directory(directory, showHidden: hidden) }
-            }.value
+            }
             guard token == generation, activeID == tabID, !Task.isCancelled else { return }
             loading = false
             switch result {
             case .success(let found):
                 resetTree()
+                quickLook = nil
+                displaySnapshot = DirectorySnapshot(entries: [], query: "", field: sortField, ascending: sortAscending)
                 tabs[activeIndex].history = history
                 SidebarStore.shared.recordVisit(directory)
                 tabs[activeIndex].search = ""
                 selection = []
                 selectionAnchor = nil
                 entries = found
-                selection.formIntersection(Set(found.map(\.id)))
             case .failure(let failure):
                 error = failure.localizedDescription
             }
+            refreshPendingChanges()
         }
     }
 
@@ -338,7 +417,7 @@ final class BrowserModel: ObservableObject {
         guard id != activeID, tabs.contains(where: { $0.id == id }) else { return }
         activeID = id
         quickLook = nil
-        reload(clear: true)
+        reload(clear: true, recordVisit: true)
     }
     func closeTab(_ id: UUID) {
         guard tabs.count > 1, let i = tabs.firstIndex(where: { $0.id == id }) else { return }
@@ -351,21 +430,40 @@ final class BrowserModel: ObservableObject {
     func closeActiveTab() { closeTab(activeID) }
 
     func open(_ urls: Set<URL>) {
-        guard !loading, !displaying, !urls.isEmpty else { return }
-        if urls.count == 1, let id = urls.first, let entry = entry(for: id), entry.isDirectory {
+        let targets = validatedTargets(urls)
+        guard !targets.isEmpty else { return }
+        if targets.count == 1, let id = targets.first, entry(for: id)?.isDirectory == true {
             openDirectory(id)
             return
         }
-        for url in urls { NSWorkspace.shared.open(url) }
+
+        let failed = targets.filter { !NSWorkspace.shared.open($0) }
+        if !failed.isEmpty {
+            error = "无法打开 \(failed.count) 个项目。"
+        }
     }
-    func openSelection() { open(visibleSelection) }
-    func previewSelection() { if visibleSelection.count == 1 { quickLook = visibleSelection.first } }
+
+    func openSelection() {
+        open(visibleSelection)
+    }
+
+    func preview(_ url: URL) {
+        guard validatedTargets([url]).contains(url) else { return }
+        quickLook = url
+    }
+
+    func previewSelection() {
+        let targets = visibleSelection
+        if targets.count == 1, let url = targets.first { preview(url) }
+    }
+
     func toggleHidden() { showHidden.toggle() }
     func selectIcon(_ url: URL) {
+        guard validatedTargets([url]).contains(url) else { return }
         let modifiers = NSEvent.modifierFlags
         if modifiers.contains(.shift), let anchor = selectionAnchor,
-           let a = displaySnapshot.indexes[anchor],
-           let b = displaySnapshot.indexes[url] {
+           let a = displaySnapshot.index(for: anchor),
+           let b = displaySnapshot.index(for: url) {
             let range = Set(displayed[min(a, b)...max(a, b)].map(\.id))
             selection = modifiers.contains(.command) ? selection.union(range) : range
         } else if modifiers.contains(.command) {
@@ -381,16 +479,24 @@ final class BrowserModel: ObservableObject {
         }
     }
     func copy(_ urls: Set<URL>) {
-        guard !urls.isEmpty else { return }
+        let targets = validatedTargets(urls)
+        guard !targets.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects(urls.map { $0 as NSURL })
+        NSPasteboard.general.writeObjects(targets.sorted { $0.path < $1.path }.map { $0 as NSURL })
     }
     func copySelection() { copy(visibleSelection) }
     func copyPaths(_ urls: Set<URL>) {
+        let targets = validatedTargets(urls)
+        guard !targets.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(urls.map(\.path).sorted().joined(separator: "\n"), forType: .string)
+        NSPasteboard.general.setString(targets.map(\.path).sorted().joined(separator: "\n"), forType: .string)
     }
-    func reveal(_ urls: Set<URL>) { NSWorkspace.shared.activateFileViewerSelecting(Array(urls)) }
+
+    func reveal(_ urls: Set<URL>) {
+        let targets = validatedTargets(urls)
+        guard !targets.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(Array(targets))
+    }
     func paste(move: Bool) {
         guard !busy && !loading && !displaying else { return }
         guard let files = NSPasteboard.general.readObjects(
@@ -401,67 +507,78 @@ final class BrowserModel: ObservableObject {
             return
         }
         let folder = location
-        operate { try FileSystem.transferBatch(files, to: folder, move: move) }
+        let affected = Set(files.map { $0.deletingLastPathComponent() } + [folder])
+        operate(affectedFolders: affected) { try FileSystem.transferBatch(files, to: folder, move: move) }
     }
     func askNewFolder() {
         guard !busy && !loading && !displaying else { return }
         prompt = .folder(location)
     }
-    func askRename() {
-        guard !busy && !loading && !displaying, visibleSelection.count == 1,
-              let url = visibleSelection.first else { return }
-        prompt = .rename(url)
+    func askRename(_ url: URL? = nil) {
+        let targets = url.map { validatedTargets([$0]) } ?? visibleSelection
+        guard !busy, targets.count == 1, let target = targets.first else { return }
+        prompt = .rename(target)
     }
-    func askGoTo() { prompt = .goTo }
+
+    func askGoTo() {
+        prompt = .goTo(location)
+    }
+
     func submit(_ prompt: NamePrompt, value: String) {
         switch prompt {
         case .folder(let folder):
-            operate { [try FileSystem.createFolder(in: folder, name: value)] }
+            guard isReady, folder.path == location.path else { return }
+            operate(affectedFolders: [folder]) { [try FileSystem.createFolder(in: folder, name: value)] }
         case .rename(let url):
-            operate { [try FileSystem.rename(url, to: value)] }
-        case .goTo:
-            openDirectory(FileSystem.location(value, relativeTo: location))
+            guard validatedTargets([url]).contains(url) else { return }
+            operate(affectedFolders: [url.deletingLastPathComponent()]) { [try FileSystem.rename(url, to: value)] }
+        case .goTo(let base):
+            openDirectory(FileSystem.location(value, relativeTo: base))
         }
     }
+
     func askTrash(_ urls: Set<URL>? = nil) {
-        let requested = urls ?? visibleSelection
+        let requested = validatedTargets(urls ?? selection)
         // Do not trash a selected child separately when its parent is selected.
         let paths = Set(requested.map(\.path))
         let targets = requested.filter { url in
             !FileSystem.ancestors(of: url).dropLast().contains { paths.contains($0.path) }
         }
-        guard !busy && !loading && !displaying && !targets.isEmpty else { return }
-        trashTargets = Array(targets)
+        guard !busy, !targets.isEmpty else { return }
+        trashTargets = targets.sorted { $0.path < $1.path }
         confirmTrash = true
     }
+
     func trash() {
         let targets = trashTargets
         trashTargets = []
-        operate {
-            var completed = 0
-            do {
-                for item in targets {
-                    try FileManager.default.trashItem(at: item, resultingItemURL: nil)
-                    completed += 1
-                }
-            } catch {
-                if completed == 0 { throw error }
-                throw FileSystemError.partialTrash(completed: completed, reason: error.localizedDescription)
-            }
+        guard !targets.isEmpty, validatedTargets(Set(targets)).count == targets.count else { return }
+        operate(affectedFolders: Set(targets.map { $0.deletingLastPathComponent() })) {
+            try FileSystem.trashBatch(targets)
             return []
         }
     }
+
     func pin(_ folder: URL) {
         SidebarStore.shared.pin(folder)
     }
 
-    func transfer(_ urls: Set<URL>, to directory: URL, move: Bool, completion: @escaping () -> Void) {
-        let ordered = urls.sorted { $0.path < $1.path }
-        operate(completion: completion) { try FileSystem.transferBatch(ordered, to: directory, move: move) }
+    func transfer(_ urls: Set<URL>, to directory: URL, move: Bool) {
+        let targets = validatedTargets(urls).sorted { $0.path < $1.path }
+        guard !targets.isEmpty, targets.count == urls.count else { return }
+        let affected = Set(targets.map { $0.deletingLastPathComponent() } + [directory])
+        operate(affectedFolders: affected, selectResults: false) {
+            try FileSystem.transferBatch(targets, to: directory, move: move)
+        }
     }
 
-    private func operate(completion: (() -> Void)? = nil, _ operation: @escaping @Sendable () throws -> [URL]) {
-        guard !busy && !loading && !displaying else {
+    private func operate(
+        affectedFolders: Set<URL>,
+        selectResults: Bool = true,
+        _ operation: @escaping @Sendable () throws -> [URL]
+    ) {
+        let coordinator = FileMutationCoordinator.shared
+        guard !busy, isReady, coordinator.begin() else {
             error = "正在处理其他文件操作，请稍后重试。"
             return
         }
@@ -469,21 +586,20 @@ final class BrowserModel: ObservableObject {
         let original = activeID
         let originalFolder = location
         Task {
+            // Mutations intentionally do not inherit cancellation from view navigation.
             let result = await Task.detached(priority: .userInitiated) { Result { try operation() } }.value
             busy = false
             switch result {
             case .success(let urls):
-                // Keep selections stable for independent tabs and avoid changing the active folder.
-                if activeID == original, location.path == originalFolder.path {
+                if selectResults, activeID == original, location.path == originalFolder.path {
                     selection = Set(urls)
+                    selectionAnchor = nil
                 }
             case .failure(let failure):
                 error = failure.localizedDescription
             }
-            if !loading {
-                reload()
-            }
-            completion?()
+            // Notify all windows and panes even after a partially completed batch.
+            coordinator.finish(affectedFolders: affectedFolders)
         }
     }
 }

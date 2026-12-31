@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 import FinderCore
-import QuickLook
+import Combine
 
 @MainActor
 struct BrowserView: View {
@@ -31,7 +31,7 @@ struct BrowserView: View {
         if dualPane && !secondaryInitialized {
             secondaryInitialized = true
             if secondaryModel.location.path == primaryModel.location.path {
-                secondaryModel.reload()
+                secondaryModel.reload(recordVisit: true)
             } else {
                 secondaryModel.openDirectory(primaryModel.location)
             }
@@ -53,11 +53,7 @@ struct BrowserView: View {
             alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        source.transfer(urls, to: destination, move: move) {
-            if target.location.path == destination.path && !target.loading {
-                target.reload()
-            }
-        }
+        source.transfer(urls, to: destination, move: move)
     }
 
     var body: some View {
@@ -132,30 +128,16 @@ struct BrowserView: View {
         }
         .searchable(text: Binding(get: { model.query }, set: { model.setSearch($0) }), placement: .toolbar, prompt: "搜索此文件夹")
         .focusedSceneValue(\.browserModel, model)
-        .quickLookPreview(Binding(get: { model.quickLook }, set: { model.quickLook = $0 }))
         .onAppear {
-            model.reload()
+            primaryModel.reload(recordVisit: true)
             #if DEBUG
             DemoCapture.schedule(model: model)
             #endif
         }
-        .sheet(item: Binding(get: { model.prompt }, set: { model.prompt = $0 })) { prompt in
-            NameSheet(prompt: prompt, path: model.location.path) { value in
-                model.submit(prompt, value: value)
-            }
+        .onReceive(FileMutationCoordinator.shared.changes) { folders in
+            primaryModel.filesDidChange(folders)
+            if secondaryInitialized { secondaryModel.filesDidChange(folders) }
         }
-        .alert("无法完成操作", isPresented: Binding(
-            get: { model.error != nil }, set: { if !$0 { model.error = nil } }
-        )) {
-            Button("好", role: .cancel) { model.error = nil }
-        } message: {
-            Text(model.error ?? "")
-        }
-        .confirmationDialog("将 \(model.trashTargets.count) 个项目移到废纸篓？",
-                            isPresented: Binding(get: { model.confirmTrash }, set: { model.confirmTrash = $0 }), titleVisibility: .visible) {
-            Button("移到废纸篓", role: .destructive) { model.trash() }
-            Button("取消", role: .cancel) { model.trashTargets = [] }
-        } message: { Text("可以在系统废纸篓中恢复这些项目。") }
     }
 
     private func browserDetail(_ pane: BrowserModel) -> some View {
@@ -174,18 +156,20 @@ struct BrowserView: View {
 
 }
 
-private struct NameSheet: View {
+struct NameSheet: View {
     let prompt: NamePrompt
     var action: (String) -> Void
     @State private var text: String
+    @State private var submitted = false
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
-    init(prompt: NamePrompt, path: String, action: @escaping (String) -> Void) {
-        self.prompt = prompt; self.action = action
+    init(prompt: NamePrompt, action: @escaping (String) -> Void) {
+        self.prompt = prompt
+        self.action = action
         switch prompt {
         case .folder: _text = State(initialValue: "未命名文件夹")
         case .rename(let url): _text = State(initialValue: url.lastPathComponent)
-        case .goTo: _text = State(initialValue: path)
+        case .goTo(let base): _text = State(initialValue: base.path)
         }
     }
     var body: some View {
@@ -206,6 +190,11 @@ private struct NameSheet: View {
         .frame(width: 420)
         .onAppear { focused = true }
     }
-    private func finish() { guard !text.isEmpty else { return }; dismiss(); action(text) }
+    private func finish() {
+        guard !submitted, !text.isEmpty else { return }
+        submitted = true
+        dismiss()
+        action(text)
+    }
 }
 #endif

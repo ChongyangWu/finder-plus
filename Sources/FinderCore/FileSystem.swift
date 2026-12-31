@@ -23,6 +23,8 @@ public enum FileSystemError: LocalizedError {
     case conflict(String)
     case notDirectory(String)
     case recursiveTransfer
+    case overlappingSources
+    case renameRecoveryRequired(path: String, reason: String)
     case sameLocation
     case invalidSource(String)
     case partialTransfer(completed: Int, reason: String)
@@ -33,6 +35,9 @@ public enum FileSystemError: LocalizedError {
         case .conflict(let name): return "已存在同名项目：\(name)。未覆盖原文件。"
         case .notDirectory(let path): return "不是可访问的文件夹：\(path)"
         case .recursiveTransfer: return "不能将文件夹复制或移动到它自身内部。"
+        case .overlappingSources: return "选中的项目包含重复路径或父子目录，请调整选择后重试。"
+        case .renameRecoveryRequired(let path, let reason):
+            return "重命名未完成，原项目保留在：\(path)。原因：\(reason)"
         case .sameLocation: return "源位置与目标位置相同。"
         case .invalidSource(let path): return "源项目不存在或不可访问：\(path)"
         case .partialTransfer(let completed, let reason):
@@ -45,6 +50,8 @@ public enum FileSystemError: LocalizedError {
 
 public enum FileSystem {
     public static func directory(_ url: URL, showHidden: Bool = false) throws -> [FileEntry] {
+        guard url.isFileURL else { throw FileSystemError.notDirectory(url.absoluteString) }
+        try Task.checkCancellation()
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey,
@@ -60,7 +67,8 @@ public enum FileSystem {
             options: showHidden ? [] : [.skipsHiddenFiles]
         )
         var kinds: [String: String] = [:]
-        return children.map { file in
+        return try children.enumerated().map { index, file in
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
             let values = try? file.resourceValues(forKeys: keys)
             let folder = values?.isDirectory == true && values?.isPackage != true
             let symlink = values?.isSymbolicLink == true
@@ -106,14 +114,19 @@ public enum FileSystem {
         return name
     }
 
+    private static func exists(_ url: URL, manager: FileManager) -> Bool {
+        manager.fileExists(atPath: url.path) || (try? manager.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+
     private static func absent(_ url: URL, manager: FileManager) throws {
-        if manager.fileExists(atPath: url.path) || (try? manager.destinationOfSymbolicLink(atPath: url.path)) != nil {
+        if exists(url, manager: manager) {
             throw FileSystemError.conflict(url.lastPathComponent)
         }
     }
 
     @discardableResult
     public static func createFolder(in directory: URL, name: String) throws -> URL {
+        guard directory.isFileURL else { throw FileSystemError.notDirectory(directory.absoluteString) }
         let fm = FileManager.default
         let target = directory.appendingPathComponent(try validatedName(name), isDirectory: true)
         try absent(target, manager: fm)
@@ -121,32 +134,96 @@ public enum FileSystem {
         return target.standardizedFileURL
     }
 
-    @discardableResult
-    public static func rename(_ source: URL, to name: String) throws -> URL {
-        let fm = FileManager.default
-        let target = source.deletingLastPathComponent().appendingPathComponent(try validatedName(name)).standardizedFileURL
-        if source.standardizedFileURL.path == target.path { return target }
-        try absent(target, manager: fm)
-        try fm.moveItem(at: source, to: target)
-        return target
+    private struct ItemIdentity: Hashable {
+        let device: NSNumber
+        let inode: NSNumber
+
+        init?(_ url: URL, manager: FileManager) {
+            guard let attributes = try? manager.attributesOfItem(atPath: url.path),
+                  let device = attributes[.systemNumber] as? NSNumber,
+                  let inode = attributes[.systemFileNumber] as? NSNumber else { return nil }
+            self.device = device
+            self.inode = inode
+        }
     }
 
-    private static func transferDestination(_ source: URL, directory: URL, manager: FileManager) throws -> URL {
-        let target = directory.appendingPathComponent(source.lastPathComponent).standardizedFileURL
-        var isDirectory: ObjCBool = false
-        guard manager.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw FileSystemError.notDirectory(directory.path)
-        }
-        guard manager.fileExists(atPath: source.path) ||
-                (try? manager.destinationOfSymbolicLink(atPath: source.path)) != nil else {
+    @discardableResult
+    public static func rename(_ source: URL, to name: String) throws -> URL {
+        let manager = FileManager.default
+        guard source.isFileURL, source.path != "/", exists(source, manager: manager) else {
             throw FileSystemError.invalidSource(source.path)
         }
 
-        let from = source.resolvingSymlinksInPath().standardizedFileURL.path
-        let to = target.resolvingSymlinksInPath().standardizedFileURL.path
-        if from == to { throw FileSystemError.sameLocation }
-        let prefix = from.hasSuffix("/") ? from : from + "/"
-        if to.hasPrefix(prefix) { throw FileSystemError.recursiveTransfer }
+        let parent = source.deletingLastPathComponent()
+        let target = parent.appendingPathComponent(try validatedName(name)).standardizedFileURL
+        if source.standardizedFileURL.path == target.path { return source.standardizedFileURL }
+
+        if exists(target, manager: manager) {
+            // Case-only renames of the same item on case-insensitive macOS volumes
+            // are not overwrites. Use a unique intermediate name and recover on error.
+            let volume = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            let caseInsensitive = volume?.volumeSupportsCaseSensitiveNames == false
+            guard caseInsensitive,
+                  source.lastPathComponent.caseInsensitiveCompare(target.lastPathComponent) == .orderedSame,
+                  let identity = ItemIdentity(source, manager: manager),
+                  ItemIdentity(target, manager: manager) == identity else {
+                throw FileSystemError.conflict(target.lastPathComponent)
+            }
+
+            let temporary = parent.appendingPathComponent(".finderplus-rename-\(UUID().uuidString)")
+            try absent(temporary, manager: manager)
+            try manager.moveItem(at: source, to: temporary)
+            do {
+                try absent(target, manager: manager)
+                try manager.moveItem(at: temporary, to: target)
+            } catch let renameError {
+                do {
+                    try absent(source, manager: manager)
+                    try manager.moveItem(at: temporary, to: source)
+                } catch {
+                    throw FileSystemError.renameRecoveryRequired(path: temporary.path, reason: error.localizedDescription)
+                }
+                throw renameError
+            }
+        } else {
+            try manager.moveItem(at: source, to: target)
+        }
+        return target.standardizedFileURL
+    }
+
+    private static func transferDestination(_ source: URL, directory: URL, manager: FileManager) throws -> URL {
+        guard source.isFileURL, source.path != "/", exists(source, manager: manager) else {
+            throw FileSystemError.invalidSource(source.path)
+        }
+
+        var isDirectory: ObjCBool = false
+        guard directory.isFileURL, manager.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw FileSystemError.notDirectory(directory.path)
+        }
+
+        let destination = directory.resolvingSymlinksInPath().standardizedFileURL
+        // Resolve only the source parent: a symbolic link is copied as a link,
+        // not as the target directory. Identity checks also catch case aliases.
+        let from = source.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(source.lastPathComponent).standardizedFileURL
+        let target = directory.appendingPathComponent(source.lastPathComponent).standardizedFileURL
+        let resolvedTarget = destination.appendingPathComponent(source.lastPathComponent).standardizedFileURL
+        if from.path == resolvedTarget.path { throw FileSystemError.sameLocation }
+
+        let isLink = (try? manager.destinationOfSymbolicLink(atPath: source.path)) != nil
+        var sourceIsDirectory: ObjCBool = false
+        if !isLink, manager.fileExists(atPath: source.path, isDirectory: &sourceIsDirectory),
+           sourceIsDirectory.boolValue {
+            let identity = ItemIdentity(source, manager: manager)
+            if ancestors(of: destination).contains(where: { ancestor in
+                if ancestor.path == from.path { return true }
+                guard let identity else { return false }
+                return ItemIdentity(ancestor, manager: manager) == identity
+            }) {
+                throw FileSystemError.recursiveTransfer
+            }
+        }
         try absent(target, manager: manager)
         return target
     }
@@ -182,18 +259,9 @@ public enum FileSystem {
             }
         }
 
-        // Avoid parent/child selections in the same batch, e.g. from an external pasteboard.
-        let paths = Set(sources.map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
-        for path in paths {
-            var ancestor = URL(fileURLWithPath: path).deletingLastPathComponent()
-            while ancestor.path != path {
-                if paths.contains(ancestor.path) {
-                    throw FileSystemError.recursiveTransfer
-                }
-                if ancestor.path == "/" { break }
-                ancestor.deleteLastPathComponent()
-            }
-        }
+        // Check actual parent directories, including case aliases and symlinked
+        // parent paths. A symlink itself is a leaf rather than its target.
+        try validateDistinctSources(sources, manager: manager)
 
         var completed: [URL] = []
         do {
@@ -206,6 +274,57 @@ public enum FileSystem {
             throw FileSystemError.partialTransfer(completed: completed.count, reason: error.localizedDescription)
         }
     }
+
+    private static func validateDistinctSources(_ sources: [URL], manager: FileManager) throws {
+        let canonical = sources.map {
+            $0.deletingLastPathComponent().resolvingSymlinksInPath()
+                .appendingPathComponent($0.lastPathComponent).standardizedFileURL
+        }
+        let paths = Set(canonical.map(\.path))
+        guard paths.count == canonical.count else { throw FileSystemError.overlappingSources }
+        let selectedDirectories = Set(canonical.compactMap { url -> ItemIdentity? in
+            var isDirectory: ObjCBool = false
+            guard (try? manager.destinationOfSymbolicLink(atPath: url.path)) == nil,
+                  manager.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { return nil }
+            return ItemIdentity(url, manager: manager)
+        })
+        var checkedAncestors = Set<String>()
+        for url in canonical {
+            for ancestor in ancestors(of: url).dropLast() {
+                if paths.contains(ancestor.path) {
+                    throw FileSystemError.overlappingSources
+                }
+                if !selectedDirectories.isEmpty, checkedAncestors.insert(ancestor.path).inserted,
+                   let identity = ItemIdentity(ancestor, manager: manager), selectedDirectories.contains(identity) {
+                    throw FileSystemError.overlappingSources
+                }
+            }
+        }
+    }
+
+    #if os(macOS)
+    /// Preflight every target before trashing any item. No permanent deletion.
+    public static func trashBatch(_ sources: [URL]) throws {
+        let manager = FileManager.default
+        for source in sources {
+            guard source.isFileURL, source.path != "/", exists(source, manager: manager) else {
+                throw FileSystemError.invalidSource(source.path)
+            }
+        }
+        try validateDistinctSources(sources, manager: manager)
+        var completed = 0
+        do {
+            for source in sources {
+                try manager.trashItem(at: source, resultingItemURL: nil)
+                completed += 1
+            }
+        } catch {
+            if completed == 0 { throw error }
+            throw FileSystemError.partialTrash(completed: completed, reason: error.localizedDescription)
+        }
+    }
+    #endif
 
     public static func ancestors(of url: URL) -> [URL] {
         var current = url.standardizedFileURL

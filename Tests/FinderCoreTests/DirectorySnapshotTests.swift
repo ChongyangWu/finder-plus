@@ -117,6 +117,40 @@ final class DirectorySnapshotTests: XCTestCase {
         XCTAssertEqual(tree.entry(for: file.url, root: root, snapshot: makeSnapshot([a, ab])), file)
     }
 
+    func testPruningRemovesDeletedBranchesButWaitsForLoadingParent() {
+        let root = URL(fileURLWithPath: "/demo", isDirectory: true)
+        let folder = makeEntry(root, "A", folder: true)
+        let child = makeEntry(folder.url, "B", folder: true)
+        var tree = DirectoryTree()
+        tree.set(.loading, at: folder.url)
+        tree.set(.loaded(makeSnapshot([])), at: child.url)
+        XCTAssertTrue(tree.prune(root: root, snapshot: makeSnapshot([folder])).isEmpty)
+        tree.set(.loaded(makeSnapshot([])), at: folder.url)
+        XCTAssertEqual(tree.prune(root: root, snapshot: makeSnapshot([folder])), [child.url.path])
+        XCTAssertEqual(tree.prune(root: root, snapshot: makeSnapshot([])), [folder.url.path])
+        XCTAssertTrue(tree.branches.isEmpty)
+        XCTAssertTrue(tree.branchRevisions.isEmpty)
+    }
+
+    func testFolderRelationshipsMatchComponentsInEitherDirection() {
+        let root = URL(fileURLWithPath: "/demo/A", isDirectory: true)
+        let child = root.appendingPathComponent("B", isDirectory: true)
+        let sibling = URL(fileURLWithPath: "/demo/AB", isDirectory: true)
+        XCTAssertTrue(ExplorerPath.isRelated(root, child))
+        XCTAssertTrue(ExplorerPath.isRelated(child, root))
+        XCTAssertFalse(ExplorerPath.isRelated(root, sibling))
+    }
+
+    func testDirectorySelectionNormalizesURLDirectoryMarker() {
+        let root = URL(fileURLWithPath: "/demo", isDirectory: true)
+        let folder = makeEntry(root, "Folder", folder: true)
+        let equivalent = URL(fileURLWithPath: folder.url.path, isDirectory: false)
+        let snapshot = makeSnapshot([folder])
+        XCTAssertEqual(snapshot.entry(for: equivalent), folder)
+        XCTAssertEqual(snapshot.visible([equivalent]), [folder.id])
+        XCTAssertEqual(snapshot.selectedEntries([equivalent, folder.id]), [folder])
+    }
+
     private func makeSnapshot(_ entries: [FileEntry]) -> DirectorySnapshot {
         DirectorySnapshot(entries: entries, query: "", field: .name, ascending: true)
     }
