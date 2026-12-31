@@ -9,6 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
@@ -16,6 +17,8 @@ jobs:
       - run: bash scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: MacFinder-macOS
-          path: dist/*.zip
+          name: MacFinder-universal-dmg
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
           if-no-files-found: error

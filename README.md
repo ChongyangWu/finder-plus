@@ -28,10 +28,10 @@ swift run MacFinder
 ```bash
 swift test
 bash scripts/package.sh
-open dist/MacFinder.app
+open dist/MacFinder-0.1.0-universal.dmg
 ```
 
-打包产物采用临时（ad hoc）签名，供本地开发测试，不是已通过 Apple 公证的正式发行版本。请勿为运行未知软件关闭系统全局安全设置。GitHub Actions 用真实 macOS runner 编译、运行单元测试并生成 ZIP。
+打包产物采用临时（ad hoc）签名，供本地开发测试，不是已通过 Apple 公证的正式发行版本。请勿为运行未知软件关闭系统全局安全设置。GitHub Actions 用真实 macOS runner 编译、运行单元测试并生成适用于 Apple Silicon 与 Intel Mac 的通用 DMG 安装镜像。在 [Actions](https://github.com/ChongyangWu/mac-finder/actions) 的成功构建中下载 MacFinder-universal-dmg 制品，解压外层 ZIP 后打开 DMG，把 MacFinder.app 拖入 Applications。
 
 ## 操作习惯
 
@@ -55,6 +55,5 @@ open dist/MacFinder.app
 - [设计原则和后续路线](docs/design.md)
 - `FinderCore`：目录元数据、路径、安全文件操作、导航历史及单元测试。
 - `MacFinder`：原生 App 生命周期、浏览界面、窗口状态与系统集成。
-- 没有使用两个参考项目的源代码、图标或品牌；只参考了公开功能与交互思路。
 
 当前是可迭代的第一版源代码，尚须在实际 Mac 上验收键盘焦点、Quick Look、系统隐私权限与大目录性能，不宣称全面替代访达。

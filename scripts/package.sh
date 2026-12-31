@@ -1,11 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build -c release
-bin="$(swift build -c release --show-bin-path)/MacFinder"
+version="0.1.0"
+mkdir -p dist
+# Build each architecture separately; combine Mach-O slices with Apple's lipo.
+swift build -c release --arch arm64
+arm="$(swift build -c release --arch arm64 --show-bin-path)/MacFinder"
+swift build -c release --arch x86_64
+intel="$(swift build -c release --arch x86_64 --show-bin-path)/MacFinder"
 app="dist/MacFinder.app"
 mkdir -p "$app/Contents/MacOS"
-cp "$bin" "$app/Contents/MacOS/MacFinder"
+lipo -create "$arm" "$intel" -output "$app/Contents/MacOS/MacFinder"
+lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/MacFinder"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,5 +30,13 @@ PLIST
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-ditto -c -k --sequesterRsrc --keepParent "$app" "dist/MacFinder-$(uname -m).zip"
-echo "打包完成: $app"
+
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+ditto "$app" "$stage/MacFinder.app"
+ln -s /Applications "$stage/Applications"
+dmg="dist/MacFinder-${version}-universal.dmg"
+hdiutil create -volname "Mac Finder" -srcfolder "$stage" -format UDZO -ov "$dmg"
+hdiutil verify "$dmg"
+shasum -a 256 "$dmg" > "dist/MacFinder-${version}-universal.dmg.sha256"
+echo "打包完成: $dmg"

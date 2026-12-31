@@ -11,12 +11,6 @@
 - 底部：路径与状态，点击对应路径层级导航。
 - 视觉：系统材质、语义色、SF Symbols、系统文件图标。保留窗口大小、深色模式、键盘和系统无障碍的原生行为；不添加非必要渐变、光晕或大量动画。
 
-## 参考项目
-
-- [LeafFiles](https://github.com/LeafFiles/LeafFiles)：多标签、文件分类、分屏与文件整理的功能广度值得参考。其当前主线使用带商业使用限制的自定义授权，本项目不复用其代码、素材或品牌。
-- [FinderExplorer](https://github.com/cnwutianhao/finder-explorer)：路径输入、树形目录、按列排序及系统文件操作值得参考。MIT 许可；本项目独立编写，不复制其实现。
-- [Apple HIG 文件管理](https://developer.apple.com/design/human-interface-guidelines/file-management)：采用系统文件管理习惯和可发现菜单。
-
 ## 后续路线（未实现）
 
 1. 多窗格：文件夹双栏、跨窗格拖放、同卷移动/跨卷复制、冲突处理和撤销。
